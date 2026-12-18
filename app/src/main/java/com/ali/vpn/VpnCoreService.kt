@@ -26,14 +26,104 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
+import java.io.PrintWriter
+import java.io.StringWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+object CrashLog {
+    private val lock = Any()
+    @Volatile
+    private var installed = false
+    private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+
+    private fun crashFile(ctx: Context) = File(ctx.filesDir, "last_crash.txt")
+    private fun runLogFile(ctx: Context) = File(ctx.filesDir, "last_run.log")
+    private fun hevLogFile(ctx: Context) = File(File(ctx.filesDir, "mihomo"), "hev.log")
+
+    fun installHandler(ctx: Context) {
+        if (installed) return
+        val appCtx = ctx.applicationContext
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                val report = "=== CRASH @ $ts (thread=${thread.name}) ===\n$sw\n"
+                synchronized(lock) {
+                    crashFile(appCtx).writeText(report, Charsets.UTF_8)
+                }
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(thread, throwable)
+        }
+        installed = true
+    }
+
+    fun clearRunLog(ctx: Context) {
+        synchronized(lock) {
+            try {
+                runLogFile(ctx).writeText("", Charsets.UTF_8)
+                val hev = hevLogFile(ctx)
+                if (hev.exists()) hev.writeText("", Charsets.UTF_8)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun appendRunLog(ctx: Context, line: String) {
+        val ts = synchronized(timeFmt) { timeFmt.format(Date()) }
+        synchronized(lock) {
+            try {
+                val f = runLogFile(ctx)
+                if (f.exists() && f.length() > 64 * 1024) {
+                    val tail = f.readText(Charsets.UTF_8).takeLast(24 * 1024)
+                    f.writeText(tail, Charsets.UTF_8)
+                }
+                f.appendText("[$ts] $line\n", Charsets.UTF_8)
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun hasCrash(ctx: Context): Boolean = synchronized(lock) {
+        val f = crashFile(ctx)
+        f.exists() && f.length() > 0
+    }
+
+    fun readReport(ctx: Context): String = synchronized(lock) {
+        val sb = StringBuilder()
+        val cf = crashFile(ctx)
+        if (cf.exists() && cf.length() > 0) {
+            sb.append(cf.readText(Charsets.UTF_8).trim()).append("\n\n")
+        }
+        val rf = runLogFile(ctx)
+        if (rf.exists() && rf.length() > 0) {
+            sb.append("=== RUN LOG ===\n").append(rf.readText(Charsets.UTF_8).trim()).append("\n\n")
+        }
+        val hf = hevLogFile(ctx)
+        if (hf.exists() && hf.length() > 0) {
+            val lines = hf.readLines(Charsets.UTF_8).takeLast(30).joinToString("\n")
+            sb.append("=== HEV TUNNEL LOG ===\n").append(lines)
+        }
+        sb.toString().trim()
+    }
+
+    fun clearReport(ctx: Context) = synchronized(lock) {
+        try { crashFile(ctx).delete() } catch (_: Exception) {}
+        try { runLogFile(ctx).delete() } catch (_: Exception) {}
+        try { hevLogFile(ctx).delete() } catch (_: Exception) {}
+    }
+}
 
 object VpnState {
     const val MIXED_PORT = 7890
     const val CONTROLLER_PORT = 9090
+
+    @Volatile
+    private var appCtx: Context? = null
 
     @Volatile
     var isConnected: Boolean = false
@@ -73,6 +163,10 @@ object VpnState {
 
     private val logs = ArrayDeque<String>()
 
+    fun attachContext(ctx: Context) {
+        appCtx = ctx.applicationContext
+    }
+
     fun addLog(line: String) {
         val clean = line.trim()
         if (clean.isEmpty()) return
@@ -80,6 +174,7 @@ object VpnState {
             if (logs.size >= 140) logs.removeFirst()
             logs.addLast(clean)
         }
+        appCtx?.let { CrashLog.appendRunLog(it, clean) }
     }
 
     fun getLogsText(): String = synchronized(logs) {
@@ -198,11 +293,15 @@ class VpnCoreService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     private var statsJob: Job? = null
     private var startJob: Job? = null
+    @Volatile
+    private var tproxyStarted = false
     private val channelId = "ali_vpn_channel"
     private val notifId = 7101
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.installHandler(this)
+        VpnState.attachContext(this)
         createNotificationChannel()
     }
 
@@ -225,12 +324,15 @@ class VpnCoreService : VpnService() {
     }
 
     private fun beginConnect(profileId: String, profileName: String) {
+        VpnState.attachContext(this)
+        CrashLog.clearRunLog(this)
         VpnState.isConnecting = true
         VpnState.isConnected = false
         VpnState.lastError = ""
         VpnState.statusText = "در حال آماده‌سازی هسته Mihomo..."
         VpnState.activeProfileName = profileName
         VpnState.clearLogs()
+        VpnState.addLog("[Step 1] beginConnect profile=$profileId")
         VpnState.emitState()
 
         startForegroundCompat(buildNotification("Ali VPN", "در حال اتصال..."))
@@ -253,11 +355,11 @@ class VpnCoreService : VpnService() {
                 cfgFile.writeText(patchedYaml, Charsets.UTF_8)
 
                 val mihomoBin = File(applicationInfo.nativeLibraryDir, "libmihomo.so")
+                VpnState.addLog("[Step 2] mihomoBin exists=${mihomoBin.exists()} size=${mihomoBin.length()}")
                 if (!mihomoBin.exists()) {
                     throw IOException("باینری libmihomo.so در بسته نصب پیدا نشد.")
                 }
 
-                VpnState.addLog("[App] Starting mihomo from ${mihomoBin.absolutePath}")
                 val pb = ProcessBuilder(
                     mihomoBin.absolutePath,
                     "-d", workDir.absolutePath,
@@ -267,19 +369,17 @@ class VpnCoreService : VpnService() {
                 val proc = pb.start()
                 mihomoProcess = proc
 
-                // خواندن زنده لاگ هسته Mihomo
                 launch {
                     try {
                         BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                             var ln: String?
                             while (br.readLine().also { ln = it } != null) {
-                                ln?.let { VpnState.addLog(it) }
+                                ln?.let { VpnState.addLog("[Mihomo] $it") }
                             }
                         }
                     } catch (_: Exception) {}
                 }
 
-                // انتظار تا بالا آمدن کنترلر محلی Mihomo
                 VpnState.statusText = "در حال راه‌اندازی کنترلر محلی..."
                 VpnState.emitState()
 
@@ -295,19 +395,36 @@ class VpnCoreService : VpnService() {
                         val exitVal = proc.exitValue()
                         throw IOException("هسته Mihomo متوقف شد (کد $exitVal). لاگ را در تنظیمات بررسی کن.")
                     } catch (_: IllegalThreadStateException) {
-                        // هنوز در حال اجرا است
                     }
                     delay(250)
                 }
                 if (!ready) {
                     throw IOException("هسته Mihomo در زمان مقرر آماده نشد. لاگ تنظیمات را بررسی کن.")
                 }
+                VpnState.addLog("[Step 3] Mihomo API ready")
+
+                val prefs = getSharedPreferences("vpn_prefs", Context.MODE_PRIVATE)
+                val proxyOnly = prefs.getBoolean("proxy_only", false)
+                if (proxyOnly) {
+                    VpnState.addLog("[Step 4] proxy_only=true -> skipping TUN & hev-socks5-tunnel")
+                    VpnState.isConnecting = false
+                    VpnState.isConnected = true
+                    VpnState.statusText = "متصل (تست بدون TUN)"
+                    VpnState.downSpeedBps = 0L
+                    VpnState.upSpeedBps = 0L
+                    VpnState.downTotalBytes = 0L
+                    VpnState.upTotalBytes = 0L
+                    VpnState.connectedSinceMs = System.currentTimeMillis()
+                    VpnState.emitState()
+                    updateNotification("Ali VPN • تست بدون TUN", profileName.ifBlank { "فقط هسته Mihomo فعال است" })
+                    startStatsLoop(profileName)
+                    return@launch
+                }
 
                 VpnState.statusText = "در حال ساخت تونل VPN..."
                 VpnState.emitState()
 
-                val prefs = getSharedPreferences("vpn_prefs", Context.MODE_PRIVATE)
-                val mtu = prefs.getInt("mtu", 8500).coerceIn(1280, 9000)
+                val mtu = prefs.getInt("mtu", 1500).coerceIn(1280, 9000)
                 val dns1 = prefs.getString("dns1", "1.1.1.1").orEmpty().ifBlank { "1.1.1.1" }
                 val dns2 = prefs.getString("dns2", "8.8.8.8").orEmpty().ifBlank { "8.8.8.8" }
                 val excluded = prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()
@@ -315,7 +432,7 @@ class VpnCoreService : VpnService() {
                 val builder = Builder()
                     .setSession("Ali VPN")
                     .setMtu(mtu)
-                    .addAddress("198.18.0.1", 30)
+                    .addAddress("172.19.0.1", 30)
                     .addRoute("0.0.0.0", 0)
                     .addDnsServer(dns1)
                     .addDnsServer(dns2)
@@ -332,10 +449,20 @@ class VpnCoreService : VpnService() {
                     }
                 }
 
+                VpnState.addLog("[Step 4] Calling builder.establish() mtu=$mtu")
                 val pfd = builder.establish()
                     ?: throw IOException("اجازه ایجاد اینترفیس تونل VPN توسط سیستم رد شد.")
                 tunInterface = pfd
+                val tunFd = pfd.fd
+                VpnState.addLog("[Step 5] TUN established fd=$tunFd")
 
+                val hevBin = File(applicationInfo.nativeLibraryDir, "libhev-socks5-tunnel.so")
+                VpnState.addLog("[Step 6a] hevBin exists=${hevBin.exists()} size=${hevBin.length()}")
+                if (!hevBin.exists()) {
+                    throw IOException("کتابخانه libhev-socks5-tunnel.so در بسته نصب پیدا نشد.")
+                }
+
+                val hevLog = File(workDir, "hev.log")
                 val hevCfg = File(workDir, "hev-socks5-tunnel.yaml")
                 hevCfg.writeText(
                     """
@@ -343,30 +470,35 @@ class VpnCoreService : VpnService() {
                       name: tun0
                       mtu: $mtu
                       multi-queue: false
-                      ipv4: 198.18.0.1
+                      ipv4: 172.19.0.1
                     socks5:
                       port: ${VpnState.MIXED_PORT}
                       address: 127.0.0.1
                       udp: 'udp'
                     misc:
                       task-stack-size: 81920
-                      log-level: warn
+                      log-file: '${hevLog.absolutePath}'
+                      log-level: info
                     """.trimIndent() + "\n",
                     Charsets.UTF_8
                 )
 
                 val cfgPath = hevCfg.absolutePath
-                val tunFd = pfd.fd
-                Thread {
+                tproxyStarted = true
+                Thread({
                     try {
-                        VpnState.addLog("[App] Starting hev-socks5-tunnel fd=$tunFd")
+                        VpnState.addLog("[Step 6b] Calling TProxyStartService(fd=$tunFd)")
                         TProxyService.TProxyStartService(cfgPath, tunFd)
+                        VpnState.addLog("[Step 6c] TProxyStartService returned")
                     } catch (t: Throwable) {
-                        VpnState.addLog("[Tunnel ERR] ${t.message}")
+                        tproxyStarted = false
+                        VpnState.addLog("[Tunnel ERR] ${t.javaClass.simpleName}: ${t.message}")
+                        stopVpnInternal(errorMsg = "خطای تونل: ${t.message ?: t.javaClass.simpleName}")
                     }
-                }.start()
+                }, "hev-tunnel-thread").start()
 
-                delay(300)
+                delay(350)
+                if (!isActive) return@launch
                 VpnState.isConnecting = false
                 VpnState.isConnected = true
                 VpnState.statusText = "متصل"
@@ -375,13 +507,14 @@ class VpnCoreService : VpnService() {
                 VpnState.downTotalBytes = 0L
                 VpnState.upTotalBytes = 0L
                 VpnState.connectedSinceMs = System.currentTimeMillis()
+                VpnState.addLog("[Step 7] Connected successfully")
                 VpnState.emitState()
 
                 updateNotification("Ali VPN • متصل", profileName.ifBlank { "تونل فعال است" })
                 startStatsLoop(profileName)
             } catch (t: Throwable) {
                 val msg = (t.message ?: t.javaClass.simpleName).take(260)
-                VpnState.addLog("[ERR] $msg")
+                VpnState.addLog("[ERR] ${t.javaClass.simpleName}: $msg")
                 stopVpnInternal(errorMsg = msg)
                 stopSelf()
             }
@@ -429,7 +562,10 @@ class VpnCoreService : VpnService() {
         startJob?.cancel()
         startJob = null
 
-        try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
+        if (tproxyStarted) {
+            tproxyStarted = false
+            try { TProxyService.TProxyStopService() } catch (_: Throwable) {}
+        }
         try { tunInterface?.close() } catch (_: Exception) {}
         tunInterface = null
 
@@ -445,10 +581,11 @@ class VpnCoreService : VpnService() {
         VpnState.statusText = if (errorMsg.isBlank()) "قطع است" else "خطا در اتصال"
         VpnState.emitState()
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
     }
 
     override fun onRevoke() {
+        VpnState.addLog("[App] onRevoke called")
         stopVpnInternal("دسترسی VPN لغو شد.")
         stopSelf()
         super.onRevoke()
@@ -466,9 +603,7 @@ class VpnCoreService : VpnService() {
             assets.open(assetName).use { inp ->
                 dst.outputStream().use { out -> inp.copyTo(out) }
             }
-        } catch (_: Exception) {
-            // فایل اختیاری است
-        }
+        } catch (_: Exception) {}
     }
 
     private fun createNotificationChannel() {
@@ -504,8 +639,10 @@ class VpnCoreService : VpnService() {
     }
 
     private fun updateNotification(title: String, text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(notifId, buildNotification(title, text))
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(notifId, buildNotification(title, text))
+        } catch (_: Exception) {}
     }
 
     private fun formatBytes(bytes: Long): String {
