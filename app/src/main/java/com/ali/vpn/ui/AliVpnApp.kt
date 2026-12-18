@@ -110,7 +110,6 @@ fun AliVpnApp(
         runCatching { AliVpnTab.valueOf(currentTabName) }.getOrDefault(AliVpnTab.DASHBOARD)
     }
 
-    // بارگذاری و نگهداری وضعیت تنظیمات هسته از VpnSettingsPrefs
     var coreSettings by remember(context) {
         mutableStateOf(VpnSettingsPrefs.load(context))
     }
@@ -333,7 +332,6 @@ private fun AliVpnTopHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // لوگو و عنوان اپلیکیشن
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -378,7 +376,6 @@ private fun AliVpnTopHeader(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // وضعیت اتصال + سوییچ سریع تم
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -435,7 +432,6 @@ private fun AliVpnTopHeader(
                 }
             }
 
-            // خط جداکننده ظریف پایین هدر
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -605,8 +601,8 @@ private fun BrandShieldGlyph(color: Color, modifier: Modifier = Modifier) {
             moveTo(size.width * 0.50f, size.height * 0.08f)
             lineTo(size.width * 0.85f, size.height * 0.22f)
             lineTo(size.width * 0.85f, size.height * 0.50f)
-            quadraticTo(size.width * 0.82f, size.height * 0.78f, size.width * 0.50f, size.height * 0.92f)
-            quadraticTo(size.width * 0.18f, size.height * 0.78f, size.width * 0.15f, size.height * 0.50f)
+            quadraticBezierTo(size.width * 0.82f, size.height * 0.78f, size.width * 0.50f, size.height * 0.92f)
+            quadraticBezierTo(size.width * 0.18f, size.height * 0.78f, size.width * 0.15f, size.height * 0.50f)
             lineTo(size.width * 0.15f, size.height * 0.22f)
             close()
         }
