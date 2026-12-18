@@ -36,21 +36,68 @@ jobs:
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
 
           echo "Fetching latest MetaCubeX/mihomo release metadata..."
-          JSON=$(curl -fsSL --retry 3 "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" || \
-            curl -fsSL --retry 3 -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+          curl -fsSL --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" \
+            -o /tmp/mihomo_release.json || \
+          curl -fsSL --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" \
+            -o /tmp/mihomo_release.json
 
-          ASSET_URL=$(echo "$JSON" \vert{} jq -r '.assets[] \vert{} select(.name \vert{} test("android-arm64-v8.*\\.gz$")) | .browser_download_url' | grep -v 'compatible' | head -n 1 || true)
-          if [ -z "$ASSET_URL" ]; then
-            ASSET_URL=$(echo "$JSON" \vert{} jq -r '.assets[] \vert{} select(.name \vert{} test("android-arm64.*\\.gz$")) | .browser_download_url' | head -n 1 || true)
-          fi
+          python3 - <<'PYEOF'
+          import json, re, sys
 
-          if [ -z "$ASSET_URL" ]; then
-            echo "ERROR: No android-arm64 asset found in mihomo latest release!"
-            echo "$JSON" | jq -r '.assets[].name'
+          with open("/tmp/mihomo_release.json", "r", encoding="utf-8") as f:
+              raw = f.read()
+
+          try:
+              data = json.loads(raw)
+          except Exception as e:
+              print(f"ERROR: Failed to parse release JSON: {e}", file=sys.stderr)
+              print(raw[:400], file=sys.stderr)
+              sys.exit(1)
+
+          assets = data.get("assets") or []
+
+          def pick(pattern, exclude_compat=True):
+              for a in assets:
+                  name = a.get("name") or ""
+                  url = a.get("browser_download_url") or ""
+                  if not url.startswith("https://"):
+                      continue
+                  if exclude_compat and "compatible" in name.lower():
+                      continue
+                  if re.search(pattern, name, re.I):
+                      return url
+              return ""
+
+          url = (
+              pick(r"android-arm64-v8.*\.gz$", True)
+              or pick(r"android-arm64.*\.gz$", True)
+              or pick(r"android-arm64.*\.gz$", False)
+          )
+          if not url:
+              print("ERROR: No android-arm64 asset found in mihomo latest release!", file=sys.stderr)
+              for a in assets:
+                  n = a.get("name") or ""
+                  if "arm64" in n.lower():
+                      print(" -", n, file=sys.stderr)
+              sys.exit(1)
+
+          with open("/tmp/mihomo_url.txt", "w", encoding="utf-8") as out:
+              out.write(url)
+          print(f"Selected release tag: {data.get('tag_name', '?')}")
+          PYEOF
+
+          ASSET_URL=$(cat /tmp/mihomo_url.txt)
+          echo "Downloading: $ASSET_URL"
+          if [[ "$ASSET_URL" != https://*.gz ]]; then
+            echo "ERROR: Invalid ASSET_URL: $ASSET_URL"
             exit 1
           fi
 
-          echo "Downloading: $ASSET_URL"
           curl -fL --retry 3 "$ASSET_URL" -o /tmp/mihomo.gz
           gunzip -f /tmp/mihomo.gz
           mv /tmp/mihomo app/src/main/jniLibs/arm64-v8a/libmihomo.so
