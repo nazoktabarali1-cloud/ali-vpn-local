@@ -780,7 +780,6 @@ private fun SplitTunnelSection(
             )
         }
     ) {
-        // ۳ حالت: غیرفعال، حالت استثنا (Bypass)، حالت انحصاری (Only Selected)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SplitModeTile(
                 title = bi(isRtl, "غیرفعال (همه برنامه‌ها با VPN)", "Disabled (All Apps via VPN)"),
@@ -996,7 +995,6 @@ private fun AppPickerDialog(
                     .fillMaxSize()
                     .padding(16.dp)
             ) {
-                // عنوان دیالوگ
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1048,7 +1046,6 @@ private fun AppPickerDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // کادر جستجو
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -1112,7 +1109,6 @@ private fun AppPickerDialog(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // چیپ‌های فیلتر سیستمی و انتخاب‌شده‌ها
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1133,7 +1129,6 @@ private fun AppPickerDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // لیست اپلیکیشن‌ها
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1192,7 +1187,6 @@ private fun AppPickerDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // دکمه‌های تایید و انصراف
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -1630,8 +1624,8 @@ private fun ShieldGlyph(color: Color, modifier: Modifier = Modifier) {
             moveTo(size.width * 0.50f, size.height * 0.10f)
             lineTo(size.width * 0.84f, size.height * 0.24f)
             lineTo(size.width * 0.84f, size.height * 0.52f)
-            quadraticTo(size.width * 0.82f, size.height * 0.78f, size.width * 0.50f, size.height * 0.90f)
-            quadraticTo(size.width * 0.18f, size.height * 0.78f, size.width * 0.16f, size.height * 0.52f)
+            quadraticBezierTo(size.width * 0.82f, size.height * 0.78f, size.width * 0.50f, size.height * 0.90f)
+            quadraticBezierTo(size.width * 0.18f, size.height * 0.78f, size.width * 0.16f, size.height * 0.52f)
             lineTo(size.width * 0.16f, size.height * 0.24f)
             close()
         }
