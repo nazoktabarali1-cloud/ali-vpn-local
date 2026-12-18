@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ali VPN</title>
+  <style>
+    :root {
+      --bg: #070d1b; --bg2: #0f172a;
+      --card: rgba(255,255,255,0.05); --border: rgba(255,255,255,0.10);
+      --text: #f1f5f9; --muted: #94a3b8;
+      --accent: #22d3ee; --accent-soft: rgba(34,211,238,0.14);
+      --ok: #10b981; --ok-soft: rgba(16,185,129,0.18);
+      --warn: #f59e0b; --err: #ef4444;
+    }
+    [data-theme="amoled"] { --bg: #000; --bg2: #0a0a0f; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; font-family: Tahoma, system-ui, sans-serif;
+      background: radial-gradient(circle at top center, var(--accent-soft), transparent 46%), var(--bg);
+      color: var(--text); min-height: 100vh; padding-bottom: 82px;
+    }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 14px; background: rgba(7,13,27,0.92);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 14px; }
+    .logo { width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent); display: grid; place-items: center; font-size: 16px; }
+    .pill { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--card); border: 1px solid var(--border); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .dot.wait { background: var(--warn); }
+    .dot.err { background: var(--err); }
+
+    main { max-width: 600px; margin: 0 auto; padding: 14px; }
+    .page { display: none; }
+    .page.active { display: block; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+    .title { font-weight: 700; font-size: 13px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .muted { color: var(--muted); font-size: 12px; }
+
+    .hero { text-align: center; padding: 18px 14px 20px; }
+    .power-btn {
+      width: 148px; height: 148px; border-radius: 50%; margin: 8px auto 14px;
+      border: 3px solid var(--border); background: var(--bg2); color: var(--text);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 6px; cursor: pointer; font-family: inherit; font-weight: 800; font-size: 14px;
+      transition: all 0.25s;
+    }
+    .power-btn.connected { border-color: var(--ok); background: var(--ok-soft); box-shadow: 0 0 36px rgba(16,185,129,0.28); }
+    .power-btn.connecting { border-color: var(--warn); box-shadow: 0 0 28px rgba(245,158,11,0.22); }
+    .power-icon { font-size: 40px; }
+
+    .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .stat-box { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; text-align: center; }
+    .stat-val { font-weight: 800; font-size: 14px; margin-top: 2px; direction: ltr; }
+
+    .bar-bg { width: 100%; height: 9px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; margin: 8px 0; }
+    .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--ok)); }
+
+    input[type="url"], input[type="text"], input[type="number"] {
+      width: 100%; padding: 11px 12px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--bg2); color: var(--text);
+      font-family: inherit; font-size: 13px; outline: none;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .btn {
+      border: none; border-radius: 12px; padding: 10px 14px; font-family: inherit;
+      font-size: 12px; font-weight: 700; cursor: pointer; color: #06101e; background: var(--accent);
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn:disabled { opacity: 0.5; }
+    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-ok { background: var(--ok); color: #03150e; }
+    .btn-err { background: var(--err); color: #fff; }
+    .btn-sm { padding: 7px 10px; font-size: 11px; border-radius: 10px; }
+    .btn-full { width: 100%; }
+
+    .node-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .node {
+      background: var(--bg2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 10px; cursor: pointer; text-align: right;
+    }
+    .node.active { border-color: var(--accent); background: var(--accent-soft); }
+    .node-name { font-size: 12px; font-weight: 700; line-height: 1.4; word-break: break-word; }
+    .node-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 10px; }
+    .ping-ok { color: var(--ok); font-weight: 700; }
+    .ping-mid { color: var(--warn); font-weight: 700; }
+    .ping-bad { color: var(--err); font-weight: 700; }
+
+    .item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px; border-radius: 12px; background: var(--bg2); border: 1px solid var(--border); margin-bottom: 8px; }
+    .badge { padding: 2px 7px; border-radius: 7px; font-size: 10px; font-weight: 700; background: var(--accent-soft); color: var(--accent); }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.err { background: rgba(239,68,68,0.16); color: var(--err); }
+    .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+    .chip { white-space: nowrap; padding: 7px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--card); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+    .chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+    .log-box { background: rgba(0,0,0,0.45); border: 1px solid var(--border); border-radius: 12px; padding: 10px; font-family: monospace; font-size: 10px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; direction: ltr; text-align: left; }
+
+    nav {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      background: rgba(7,13,27,0.96); border-top: 1px solid var(--border); padding: 6px 4px 8px;
+    }
+    .nav-btn { background: none; border: none; color: var(--muted); font-family: inherit; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; font-weight: 700; padding: 4px; cursor: pointer; }
+    .nav-btn.active { color: var(--accent); }
+    #toast { position: fixed; bottom: 82px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; border: 1px solid var(--accent); padding: 9px 14px; border-radius: 12px; font-size: 12px; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 50; max-width: 90%; text-align: center; }
+    #toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">⚡</div>
+      <div>
+        <div>Ali VPN</div>
+        <div class="muted" id="subHeader" style="font-size:10px">هسته Mihomo (Clash.Meta)</div>
+      </div>
+    </div>
+    <div class="pill">
+      <span class="dot" id="hdrDot"></span>
+      <span id="hdrStatus">قطع است</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- تب ۱: اتصال -->
+    <section id="p-home" class="page active">
+      <div class="card hero">
+        <div class="muted" id="activeProfLabel">پروفایلی انتخاب نشده</div>
+        <button class="power-btn" id="powerBtn" onclick="toggleVpn()">
+          <span class="power-icon">⏻</span>
+          <span id="powerLabel">اتصال</span>
+        </button>
+        <div id="errBanner" style="display:none;color:var(--err);font-size:12px;margin-bottom:8px"></div>
+        <div class="muted" id="timerLabel">مدت اتصال: 00:00:00</div>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="muted">↓ دانلود لحظه‌ای</div>
+            <div class="stat-val" id="downSpd">0 B/s</div>
+            <div class="muted" id="downTot" style="font-size:10px">کل: 0 B</div>
+          </div>
+          <div class="stat-box">
+            <div class="muted">↑ آپلود لحظه‌ای</div>
+            <div class="stat-val" id="upSpd">0 B/s</div>
+            <div class="muted" id="upTot" style="font-size:10px">کل: 0 B</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="usageCard" style="display:none">
+        <div class="title">
+          <span>📊 وضعیت حجم اشتراک</span>
+          <span class="badge ok" id="expireBadge">--</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" id="usageBar"></div></div>
+        <div class="row" style="justify-content:space-between;font-size:12px">
+          <span id="usageUsed">مصرف: --</span>
+          <span id="usageRem">باقی‌مانده: --</span>
+        </div>
+      </div>
+
+      <div class="card" id="quickGroupCard" style="display:none">
+        <div class="title">
+          <span>🎯 حالت هوشمند انتخاب سرور</span>
+          <button class="btn btn-ok btn-sm" onclick="pickBestNow()">⚡ سریع‌ترین سالم</button>
+        </div>
+        <div class="node-grid" id="quickModeGrid"></div>
+      </div>
+    </section>
+
+    <!-- تب ۲: سرورها -->
+    <section id="p-proxies" class="page">
+      <div class="card">
+        <div class="title">
+          <span>🌐 گروه‌ها و نودها</span>
+          <div class="row">
+            <button class="btn btn-ghost btn-sm" id="hideTimeoutBtn" onclick="toggleHideTimeout()">👁 نمایش همه</button>
+            <button class="btn btn-ok btn-sm" id="testAllBtn" onclick="testGroup(false)">⚡ تست پینگ</button>
+          </div>
+        </div>
+        <div class="chips" id="groupTabs"></div>
+        <div id="nodesContainer"><div class="muted">برای مشاهده لیست نودها و تست پینگ، ابتدا VPN را متصل کن.</div></div>
+      </div>
+    </section>
+
+    <!-- تب ۳: اشتراک -->
+    <section id="p-profiles" class="page">
+      <div class="card">
+        <div class="title">
+          <span>➕ افزودن لینک ساب (Clash YAML)</span>
+          <button class="btn btn-ghost btn-sm" onclick="pasteSub()">📋 چسباندن</button>
+        </div>
+        <input type="text" id="profName" placeholder="نام دلخواه (اختیاری)" style="margin-bottom:8px" />
+        <input type="url" id="profUrl" placeholder="https://..." />
+        <button class="btn btn-full" id="addProfBtn" style="margin-top:10px" onclick="addProfile()">⬇️ دریافت و ذخیره اشتراک</button>
+      </div>
+      <div id="profilesList"></div>
+    </section>
+
+    <!-- تب ۴: تنظیمات -->
+    <section id="p-settings" class="page">
+      <div class="card">
+        <div class="title"><span>🛠️ شبکه و تونل</span></div>
+        <div class="grid-2" style="margin-bottom:8px">
+          <div>
+            <div class="muted" style="margin-bottom:4px">DNS اول</div>
+            <input type="text" id="setDns1" value="1.1.1.1" />
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px">DNS دوم</div>
+            <input type="text" id="setDns2" value="8.8.8.8" />
+          </div>
+        </div>
+        <div style="margin-bottom:8px">
+          <div class="muted" style="margin-bottom:4px">MTU تونل</div>
+          <input type="number" id="setMtu" value="8500" />
+        </div>
+        <button class="btn btn-full btn-sm" onclick="saveSettings()">💾 ذخیره تنظیمات</button>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>📱 برنامه‌های مستثنا (Split Tunneling)</span>
+          <button class="btn btn-ghost btn-sm" onclick="loadApps()">🔄 بارگذاری</button>
+        </div>
+        <div class="muted" style="margin-bottom:8px">برنامه‌هایی که تیک بزنید مستقیم و بدون VPN متصل می‌شوند (مناسب بانک‌ها).</div>
+        <input type="text" id="appSearch" placeholder="جستجوی نام برنامه..." oninput="renderApps()" style="margin-bottom:8px;display:none" />
+        <div id="appsContainer" style="max-height:240px;overflow-y:auto"></div>
+        <button class="btn btn-ok btn-full btn-sm" id="saveAppsBtn" style="margin-top:8px;display:none" onclick="saveApps()">✅ ذخیره لیست مستثنا</button>
+      </div>
+
+      <div class="card">
+        <div class="title"><span>🎨 پوسته</span></div>
+        <div class="grid-2">
+          <button class="btn btn-ghost btn-sm" onclick="setTheme('dark')">🌙 تیره</button>
+          <button class="btn btn-ghost btn-sm" onclick="setTheme('amoled')">⬛ AMOLED</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="title">
+          <span>📜 لاگ زنده هسته Mihomo</span>
+          <div class="row">
+            <button class="btn btn-ghost btn-sm" onclick="refreshLogs()">🔄</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyLogs()">📋 کپی</button>
+          </div>
+        </div>
+        <div class="log-box" id="logBox">هنوز لاگی ثبت نشده است.</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast"></div>
+
+  <nav>
+    <button class="nav-btn active" onclick="goTab('home', this)"><span>⏻</span><span>اتصال</span></button>
+    <button class="nav-btn" onclick="goTab('proxies', this)"><span>🌐</span><span>سرورها</span></button>
+    <button class="nav-btn" onclick="goTab('profiles', this)"><span>📄</span><span>اشتراک</span></button>
+    <button class="nav-btn" onclick="goTab('settings', this)"><span>⚙️</span><span>تنظیمات</span></button>
+  </nav>
+
+  <script>
+    let vpnState = { connected: false, connecting: false, since_ms: 0 };
+    let profilesData = { active_id: "", profiles: [] };
+    let proxiesMap = {};
+    let groupNames = [];
+    let selectedGroup = "";
+    let hideTimeout = false;
+    let appsData = [];
+    let timerInterval = null;
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 2800);
+    }
+    function fmtBytes(b) {
+      b = Number(b || 0);
+      if (b <= 0) return "0 B";
+      const u = ["B","KB","MB","GB","TB"];
+      let i = 0;
+      while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+      return (i >= 2 ? b.toFixed(1) : Math.round(b)) + " " + u[i];
+    }
+    function setTheme(t) {
+      document.documentElement.setAttribute("data-theme", t);
+      localStorage.setItem("avpn_theme", t);
+    }
+    setTheme(localStorage.getItem("avpn_theme") || "dark");
+
+    function goTab(name, btn) {
+      document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+      document.getElementById("p-" + name).classList.add("active");
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      const idx = ["home","proxies","profiles","settings"].indexOf(name);
+      (btn || document.querySelectorAll(".nav-btn")[idx])?.classList.add("active");
+      if (name === "proxies") Android.fetchProxies();
+      if (name === "profiles") loadProfiles();
+      if (name === "settings") { loadSettings(); refreshLogs(); }
+    }
+
+    function toggleVpn() {
+      if (vpnState.connected || vpnState.connecting) {
+        Android.disconnectVpn();
+      } else {
+        Android.connectVpn();
+      }
+    }
+
+    function renderState(s) {
+      vpnState = s || vpnState;
+      const dot = document.getElementById("hdrDot");
+      const hStat = document.getElementById("hdrStatus");
+      const pBtn = document.getElementById("powerBtn");
+      const pLbl = document.getElementById("powerLabel");
+      const err = document.getElementById("errBanner");
+
+      if (s.connected) {
+        dot.className = "dot ok"; hStat.textContent = "متصل";
+        pBtn.className = "power-btn connected"; pLbl.textContent = "قطع اتصال";
+      } else if (s.connecting) {
+        dot.className = "dot wait"; hStat.textContent = "در حال اتصال";
+        pBtn.className = "power-btn connecting"; pLbl.textContent = "لغو...";
+      } else {
+        dot.className = s.error ? "dot err" : "dot";
+        hStat.textContent = s.error ? "خطا" : "قطع است";
+        pBtn.className = "power-btn"; pLbl.textContent = "اتصال";
+      }
+
+      if (s.error) { err.style.display = "block"; err.textContent = "❌ " + s.error; }
+      else err.style.display = "none";
+
+      document.getElementById("downSpd").textContent = fmtBytes(s.down_speed) + "/s";
+      document.getElementById("upSpd").textContent = fmtBytes(s.up_speed) + "/s";
+      document.getElementById("downTot").textContent = "کل: " + fmtBytes(s.down_total);
+      document.getElementById("upTot").textContent = "کل: " + fmtBytes(s.up_total);
+
+      if (s.connected && !Object.keys(proxiesMap).length) {
+        Android.fetchProxies();
+      }
+      if (!s.connected) {
+        document.getElementById("quickGroupCard").style.display = "none";
+      }
+    }
+
+    function startTimer() {
+      if (timerInterval) clearInterval(timerInterval);
+      timerInterval = setInterval(() => {
+        const el = document.getElementById("timerLabel");
+        if (!vpnState.connected || !vpnState.since_ms) { el.textContent = "مدت اتصال: 00:00:00"; return; }
+        const sec = Math.max(0, Math.floor((Date.now() - vpnState.since_ms) / 1000));
+        const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+        const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+        const ss = String(sec % 60).padStart(2, "0");
+        el.textContent = `مدت اتصال: ${h}:${m}:${ss}`;
+      }, 1000);
+    }
+
+    function loadProfiles() {
+      profilesData = JSON.parse(Android.getProfiles() || '{"active_id":"","profiles":[]}');
+      const active = (profilesData.profiles || []).find(p => p.id === profilesData.active_id);
+      document.getElementById("activeProfLabel").textContent = active ? ("پروفایل فعال: " + active.name) : "پروفایلی انتخاب نشده";
+
+      const usageCard = document.getElementById("usageCard");
+      if (active && active.total > 0) {
+        usageCard.style.display = "block";
+        const used = (active.upload || 0) + (active.download || 0);
+        const rem = Math.max(0, active.total - used);
+        const pct = Math.min(100, (used * 100) / active.total);
+        document.getElementById("usageBar").style.width = pct.toFixed(1) + "%";
+        document.getElementById("usageUsed").textContent = "مصرف: " + fmtBytes(used);
+        document.getElementById("usageRem").textContent = "باقی‌مانده: " + fmtBytes(rem);
+        if (active.expire > 0) {
+          const days = Math.ceil((active.expire * 1000 - Date.now()) / 86400000);
+          document.getElementById("expireBadge").textContent = days >= 0 ? `${days} روز باقی` : "منقضی‌شده";
+        } else {
+          document.getElementById("expireBadge").textContent = "بدون تاریخ";
+        }
+      } else {
+        usageCard.style.display = "none";
+      }
+
+      const listEl = document.getElementById("profilesList");
+      const list = profilesData.profiles || [];
+      if (!list.length) {
+        listEl.innerHTML = `<div class="card"><div class="muted">هنوز لینک سابی ثبت نکرده‌ای. لینک را بالا وارد کن و دکمه دریافت را بزن.</div></div>`;
+        return;
+      }
+      listEl.innerHTML = list.map(p => {
+        const isAct = p.id === profilesData.active_id;
+        const used = (p.upload || 0) + (p.download || 0);
+        return `
+          <div class="card" style="${isAct ? "border-color:var(--accent)" : ""}">
+            <div class="title">
+              <span>${isAct ? "✅ " : ""}${esc(p.name)}</span>
+              <span class="badge">${p.node_count || 0} نود</span>
+            </div>
+            <div class="muted" style="margin-bottom:8px">${p.total > 0 ? ("مصرف: " + fmtBytes(used) + " از " + fmtBytes(p.total)) : "اطلاعات حجم ندارد"}</div>
+            <div class="row">
+              ${!isAct ? `<button class="btn btn-sm" onclick="Android.setActiveProfile('${esc(p.id)}')">انتخاب</button>` : ""}
+              <button class="btn btn-ghost btn-sm" onclick="updateProfile('${esc(p.id)}','${esc(p.name)}','${esc(p.url)}')">🔄 بروزرسانی</button>
+              <button class="btn btn-err btn-sm" onclick="Android.deleteProfile('${esc(p.id)}')">🗑</button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function pasteSub() {
+      const t = Android.getClipboard();
+      if (t) { document.getElementById("profUrl").value = t; toast("لینک چسبانده شد"); }
+    }
+    function addProfile() {
+      const u = document.getElementById("profUrl").value.trim();
+      const n = document.getElementById("profName").value.trim();
+      if (!u) return toast("لینک ساب را وارد کن");
+      const btn = document.getElementById("addProfBtn");
+      btn.disabled = true; btn.textContent = "⏳ در حال دریافت اشتراک...";
+      Android.fetchProfile(n, u, "");
+    }
+    function updateProfile(id, name, url) {
+      toast("در حال بروزرسانی اشتراک...");
+      Android.fetchProfile(name, url, id);
+    }
+
+    function getLastDelay(p) {
+      const hist = (p && p.history) || [];
+      if (!hist.length) return -1;
+      return Number(hist[hist.length - 1].delay || 0);
+    }
+    function delayHtml(ms) {
+      if (ms < 0) return `<span class="muted">--</span>`;
+      if (ms === 0) return `<span class="ping-bad">Timeout</span>`;
+      if (ms < 350) return `<span class="ping-ok">${ms} ms</span>`;
+      if (ms < 700) return `<span class="ping-mid">${ms} ms</span>`;
+      return `<span class="ping-bad">${ms} ms</span>`;
+    }
+
+    function renderProxies(data) {
+      proxiesMap = (data && data.proxies) || {};
+      groupNames = Object.keys(proxiesMap).filter(k => {
+        if (k === "GLOBAL") return false;
+        const t = (proxiesMap[k].type || "").toLowerCase();
+        return ["selector","urltest","fallback","loadbalance"].includes(t);
+      });
+      if (!groupNames.length && proxiesMap.GLOBAL) groupNames = ["GLOBAL"];
+      if (!selectedGroup || !groupNames.includes(selectedGroup)) {
+        selectedGroup = groupNames.includes("PROXY") ? "PROXY" : (groupNames[0] || "");
+      }
+
+      // نمایش سریع‌ترین گزینه‌ها در صفحه اصلی
+      const mainSel = proxiesMap["PROXY"] || (selectedGroup ? proxiesMap[selectedGroup] : null);
+      if (mainSel && Array.isArray(mainSel.all) && vpnState.connected) {
+        document.getElementById("quickGroupCard").style.display = "block";
+        const topItems = mainSel.all.slice(0, 4);
+        document.getElementById("quickModeGrid").innerHTML = topItems.map(n => {
+          const item = proxiesMap[n] || { type: "", history: [] };
+          const act = mainSel.now === n;
+          return `
+            <div class="node ${act ? "active" : ""}" onclick="Android.selectProxy('${esc(mainSel.name || "PROXY")}','${esc(n)}')">
+              <div class="node-name">${act ? "✓ " : ""}${esc(n)}</div>
+              <div class="node-meta">
+                <span class="muted">${esc(item.type)}</span>
+                ${delayHtml(getLastDelay(item))}
+              </div>
+            </div>`;
+        }).join("");
+      }
+
+      document.getElementById("groupTabs").innerHTML = groupNames.map(g =>
+        `<div class="chip ${g === selectedGroup ? "active" : ""}" onclick="selectGroupTab('${esc(g)}')">${esc(g)}</div>`
+      ).join("");
+
+      renderNodesForSelectedGroup();
+    }
+
+    function selectGroupTab(g) {
+      selectedGroup = g;
+      document.querySelectorAll("#groupTabs .chip").forEach(c => c.classList.toggle("active", c.textContent === g));
+      renderNodesForSelectedGroup();
+    }
+    function toggleHideTimeout() {
+      hideTimeout = !hideTimeout;
+      document.getElementById("hideTimeoutBtn").textContent = hideTimeout ? "👁 نمایش Timeout" : "👁 نمایش همه";
+      renderNodesForSelectedGroup();
+    }
+
+    function renderNodesForSelectedGroup() {
+      const box = document.getElementById("nodesContainer");
+      const grp = proxiesMap[selectedGroup];
+      if (!grp || !Array.isArray(grp.all)) {
+        box.innerHTML = `<div class="muted">نودی برای نمایش نیست.</div>`;
+        return;
+      }
+      const canSelect = (grp.type || "").toLowerCase() === "selector";
+      let items = grp.all.map(n => ({ name: n, obj: proxiesMap[n] || {}, ms: getLastDelay(proxiesMap[n]) }));
+      if (hideTimeout) items = items.filter(x => x.ms !== 0);
+
+      if (!items.length) {
+        box.innerHTML = `<div class="muted">همه نودهای این گروه در تست قبلی Timeout داده‌اند.</div>`;
+        return;
+      }
+      box.innerHTML = `<div class="node-grid">` + items.map(({ name, obj, ms }) => {
+        const isNow = grp.now === name;
+        const click = canSelect
+          ? `onclick="Android.selectProxy('${esc(selectedGroup)}','${esc(name)}')"`
+          : `onclick="Android.testDelay('${esc(name)}')"`;
+        return `
+          <div class="node ${isNow ? "active" : ""}" ${click}>
+            <div class="node-name">${isNow ? "✓ " : ""}${esc(name)}</div>
+            <div class="node-meta">
+              <span class="muted">${esc(obj.type || "")}</span>
+              ${delayHtml(ms)}
+            </div>
+          </div>`;
+      }).join("") + `</div>`;
+    }
+
+    function testGroup(pickBest) {
+      if (!selectedGroup) return;
+      const btn = document.getElementById("testAllBtn");
+      btn.disabled = true; btn.textContent = "⏳";
+      Android.testGroupAndPickBest(selectedGroup, pickBest);
+    }
+    function pickBestNow() {
+      const target = proxiesMap["PROXY"] ? "PROXY" : selectedGroup;
+      if (!target) return toast("ابتدا گروه سرور را انتخاب کن");
+      Android.testGroupAndPickBest(target, true);
+    }
+
+    function loadSettings() {
+      const s = JSON.parse(Android.getSettings() || "{}");
+      if (s.dns1) document.getElementById("setDns1").value = s.dns1;
+      if (s.dns2) document.getElementById("setDns2").value = s.dns2;
+      if (s.mtu) document.getElementById("setMtu").value = s.mtu;
+    }
+    function saveSettings() {
+      Android.saveSettings(JSON.stringify({
+        dns1: document.getElementById("setDns1").value.trim(),
+        dns2: document.getElementById("setDns2").value.trim(),
+        mtu: Number(document.getElementById("setMtu").value || 8500)
+      }));
+    }
+
+    function loadApps() {
+      document.getElementById("appsContainer").innerHTML = `<div class="muted">در حال خواندن لیست برنامه‌ها...</div>`;
+      Android.getInstalledApps();
+    }
+    function renderApps() {
+      const q = document.getElementById("appSearch").value.trim().toLowerCase();
+      const box = document.getElementById("appsContainer");
+      const filtered = appsData.filter(a => !q || a.label.toLowerCase().includes(q) || a.pkg.toLowerCase().includes(q));
+      box.innerHTML = filtered.map(a => `
+        <label class="item" style="cursor:pointer">
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12px;font-weight:700">${esc(a.label)}</div>
+            <div class="muted" style="font-size:10px;direction:ltr;text-align:right">${esc(a.pkg)}</div>
+          </div>
+          <input type="checkbox" ${a.excluded ? "checked" : ""} onchange="toggleApp('${esc(a.pkg)}', this.checked)" />
+        </label>`).join("");
+    }
+    function toggleApp(pkg, checked) {
+      const a = appsData.find(x => x.pkg === pkg);
+      if (a) a.excluded = checked;
+    }
+    function saveApps() {
+      const sel = appsData.filter(a => a.excluded).map(a => a.pkg);
+      Android.saveExcludedApps(JSON.stringify(sel));
+    }
+
+    function refreshLogs() {
+      const txt = Android.getLogs();
+      document.getElementById("logBox").textContent = txt || "هنوز لاگی ثبت نشده است.";
+    }
+    function copyLogs() {
+      Android.copyText(document.getElementById("logBox").textContent);
+      toast("📋 لاگ کپی شد");
+    }
+
+    window.onNativeEvent = function(event, data) {
+      if (event === "vpn_state") {
+        renderState(data);
+      } else if (event === "profile_result") {
+        const btn = document.getElementById("addProfBtn");
+        btn.disabled = false; btn.textContent = "⬇️ دریافت و ذخیره اشتراک";
+        if (data.ok) {
+          document.getElementById("profUrl").value = "";
+          document.getElementById("profName").value = "";
+          loadProfiles();
+          toast("✅ اشتراک ذخیره شد (" + (data.profile.node_count || 0) + " نود)");
+        } else {
+          toast("❌ " + data.error);
+        }
+      } else if (event === "profiles_changed") {
+        loadProfiles();
+      } else if (event === "proxies_result") {
+        if (data.ok) renderProxies(data.data);
+        else if (data.offline) document.getElementById("nodesContainer").innerHTML = `<div class="muted">برای مشاهده لیست نودها و تست پینگ، ابتدا VPN را متصل کن.</div>`;
+      } else if (event === "test_done") {
+        const btn = document.getElementById("testAllBtn");
+        btn.disabled = false; btn.textContent = "⚡ تست پینگ";
+      } else if (event === "delay_single") {
+        if (proxiesMap[data.name]) {
+          proxiesMap[data.name].history = [{ delay: data.delay }];
+          renderNodesForSelectedGroup();
+        }
+      } else if (event === "apps_list") {
+        appsData = data.apps || [];
+        document.getElementById("appSearch").style.display = "block";
+        document.getElementById("saveAppsBtn").style.display = "inline-flex";
+        renderApps();
+      } else if (event === "toast" && data.msg) {
+        toast(data.msg);
+      }
+    };
+
+    loadProfiles();
+    startTimer();
+    try { renderState(JSON.parse(Android.getVpnState())); } catch (_) {}
+  </script>
+</body>
+</html>
