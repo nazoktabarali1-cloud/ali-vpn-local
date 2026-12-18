@@ -170,7 +170,10 @@ object CrashLog {
                 out.toByteArray()
             }
             if (raw.isEmpty()) return ""
-            val printableCount = raw.count { it in 32..126 || it == 9 || it == 10 || it == 13 }
+            val printableCount = raw.count {
+                val c = it.toInt() and 0xFF
+                c in 32..126 || c == 9 || c == 10 || c == 13
+            }
             if (printableCount.toDouble() / raw.size > 0.85) {
                 String(raw, Charsets.UTF_8).lines().take(32).joinToString("\n").take(1800)
             } else {
