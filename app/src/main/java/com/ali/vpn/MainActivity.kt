@@ -1,10 +1,7 @@
 package com.ali.vpn
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,24 +9,48 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.ali.vpn.ui.AccentPalette
+import com.ali.vpn.ui.AccentSwatchUi
+import com.ali.vpn.ui.AliVpnApp
+import com.ali.vpn.ui.AliVpnTheme
+import com.ali.vpn.ui.AppLanguage
+import com.ali.vpn.ui.DashboardUiState
+import com.ali.vpn.ui.IpInfoFetcher
+import com.ali.vpn.ui.ServerItemUi
+import com.ali.vpn.ui.ServersUiState
+import com.ali.vpn.ui.SplitTunnelMode
+import com.ali.vpn.ui.SubscriptionItemUi
+import com.ali.vpn.ui.SubscriptionSourceType
+import com.ali.vpn.ui.SubscriptionsUiState
+import com.ali.vpn.ui.UiPrefs
+import com.ali.vpn.ui.UiSettings
+import com.ali.vpn.ui.VpnConnectionState
+import com.ali.vpn.ui.VpnCoreSettings
+import com.ali.vpn.ui.VpnSettingsPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,13 +60,26 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var timerJob: Job? = null
+    private var ipJob: Job? = null
+    private var batchPingJob: Job? = null
+
     private var pendingProfileId: String? = null
     private var pendingProfileName: String? = null
+    private var lastKnownConnected = false
+
+    private val snackbarHostState = SnackbarHostState()
+
+    // وضعیت‌های Compose
+    private var uiSettings by mutableStateOf(UiSettings())
+    private var dashboardState by mutableStateOf(DashboardUiState())
+    private var serversState by mutableStateOf(ServersUiState())
+    private var subscriptionsState by mutableStateOf(SubscriptionsUiState())
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -53,56 +87,201 @@ class MainActivity : AppCompatActivity() {
         if (result.resultCode == Activity.RESULT_OK) {
             val pid = pendingProfileId
             val pname = pendingProfileName.orEmpty()
-            if (!pid.isNullOrBlank()) launchVpnService(pid, pname)
+            if (!pid.isNullOrBlank()) {
+                launchVpnService(pid, pname)
+            }
         } else {
-            sendToWeb("toast", JSONObject().put("msg", "اجازه اتصال VPN داده نشد").toString())
+            showToast(bi("اجازه اتصال VPN داده نشد.", "VPN permission was denied."))
         }
         pendingProfileId = null
         pendingProfileName = null
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.installHandler(this)
         VpnState.attachContext(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
             }
         }
 
-        webView = WebView(this)
-        setContentView(webView)
+        uiSettings = UiPrefs.load(this)
+        syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this))
+        refreshSubscriptionsUi()
+        syncVpnStateFromCore(appendChartSample = false)
 
-        with(webView.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-        }
-
-        webView.webChromeClient = WebChromeClient()
-        webView.addJavascriptInterface(VpnBridge(), "Android")
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                VpnState.emitState()
+        VpnState.uiListener = { event, _ ->
+            if (event == "vpn_state") {
+                mainScope.launch {
+                    syncVpnStateFromCore(appendChartSample = true)
+                }
             }
         }
 
-        VpnState.uiListener = { event, json -> sendToWeb(event, json) }
-        webView.loadUrl("file:///android_asset/index.html")
+        startDurationTicker()
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+        val appVersion = readAppVersionName()
+        val accentSwatches = buildAccentSwatches()
+
+        setContent {
+            AliVpnTheme(settings = uiSettings) {
+                LaunchedEffect(Unit) {
+                    if (VpnState.isConnected) {
+                        fetchProxiesFromCore()
+                        refreshPublicIp(useProxy = true)
+                    } else {
+                        loadOfflineServerPreview()
+                    }
+                }
+
+                AliVpnApp(
+                    dashboardState = dashboardState,
+                    serversState = serversState,
+                    subscriptionsState = subscriptionsState,
+                    themeMode = uiSettings.themeMode,
+                    selectedAccentKey = uiSettings.accent.id,
+                    languageCode = uiSettings.language.code,
+                    onThemeModeChange = { mode ->
+                        val updated = uiSettings.copy(themeMode = mode)
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                    },
+                    onAccentChange = { key ->
+                        val updated = uiSettings.copy(accent = AccentPalette.fromId(key))
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                    },
+                    onLanguageChange = { code ->
+                        val updated = uiSettings.copy(language = AppLanguage.fromCode(code))
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                    },
+                    onToggleConnection = { toggleVpnConnection() },
+                    onRefreshIp = { refreshPublicIp(useProxy = VpnState.isConnected) },
+                    onTestActivePing = { testActiveServerPing() },
+                    onSelectServer = { server -> selectServer(server) },
+                    onTestSinglePing = { server -> testSingleServerPing(server) },
+                    onTestAllPings = { testAllServersPing() },
+                    onSelectSubscription = { sub -> selectSubscription(sub) },
+                    onAddSubscriptionUrl = { name, url, autoUpdate ->
+                        fetchSubscriptionUrl(
+                            customName = name,
+                            urlStr = url,
+                            existingId = "",
+                            autoUpdate = autoUpdate
+                        )
+                    },
+                    onImportDirectConfig = { name, rawConfig ->
+                        importDirectConfig(name, rawConfig)
+                    },
+                    onUpdateSubscription = { sub ->
+                        fetchSubscriptionUrl(
+                            customName = sub.name,
+                            urlStr = sub.url,
+                            existingId = sub.id,
+                            autoUpdate = sub.autoUpdateEnabled
+                        )
+                    },
+                    onUpdateAllSubscriptions = { updateAllSubscriptions() },
+                    onEditSubscription = { id, newName, newUrl, autoUpdate ->
+                        editSubscription(id, newName, newUrl, autoUpdate)
+                    },
+                    onDeleteSubscription = { sub -> deleteSubscription(sub) },
+                    accentOptions = accentSwatches,
+                    appVersion = appVersion,
+                    snackbarHostState = snackbarHostState,
+                    onResetUiSettings = {
+                        val defaults = UiSettings()
+                        uiSettings = defaults
+                        UiPrefs.save(this@MainActivity, defaults)
+                        showToast(bi("تنظیمات به حالت پیش‌فرض بازگشت.", "Settings reset to defaults."))
+                    },
+                    onCoreSettingsChanged = { core ->
+                        syncLegacyPrefsFromCoreSettings(core)
+                    }
+                )
             }
-        })
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncVpnStateFromCore(appendChartSample = false)
+        if (VpnState.isConnected && serversState.servers.isEmpty()) {
+            fetchProxiesFromCore()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        VpnState.uiListener = null
+        timerJob?.cancel()
+        ipJob?.cancel()
+        batchPingJob?.cancel()
+        mainScope.cancel()
+    }
+
+    // -------------------------------------------------------------------------
+    // مدیریت اتصال VPN و همگام‌سازی زنده با VpnState
+    // -------------------------------------------------------------------------
+
+    private fun toggleVpnConnection() {
+        if (VpnState.isConnected || VpnState.isConnecting) {
+            dashboardState = dashboardState.copy(
+                connectionState = VpnConnectionState.DISCONNECTING
+            )
+            val intent = Intent(this, VpnCoreService::class.java).apply {
+                action = VpnCoreService.ACTION_STOP
+            }
+            startService(intent)
+            return
+        }
+
+        val activeId = prefs().getString("active_profile_id", "").orEmpty()
+        val profile = if (activeId.isNotBlank()) findProfileById(activeId) else null
+        if (profile == null) {
+            showToast(
+                bi(
+                    "ابتدا در بخش اشتراک‌ها لینک اشتراک یا کانفیگ اضافه کنید.",
+                    "Please add a subscription or config first."
+                )
+            )
+            return
+        }
+
+        val profileName = profile.optString("name", "Ali VPN")
+        val proxyOnly = prefs().getBoolean("proxy_only", false)
+        if (proxyOnly) {
+            launchVpnService(activeId, profileName)
+            return
+        }
+
+        val prepIntent = VpnService.prepare(this)
+        if (prepIntent != null) {
+            pendingProfileId = activeId
+            pendingProfileName = profileName
+            vpnPermissionLauncher.launch(prepIntent)
+        } else {
+            launchVpnService(activeId, profileName)
+        }
     }
 
     private fun launchVpnService(profileId: String, profileName: String) {
+        dashboardState = dashboardState.copy(
+            connectionState = VpnConnectionState.CONNECTING,
+            ipError = null
+        )
         val intent = Intent(this, VpnCoreService::class.java).apply {
             action = VpnCoreService.ACTION_START
             putExtra("profile_id", profileId)
@@ -111,25 +290,1023 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    private fun sendToWeb(event: String, jsonPayload: String) {
-        val safe = jsonPayload
-            .replace("\u2028", "\\u2028")
-            .replace("\u2029", "\\u2029")
-        runOnUiThread {
-            if (::webView.isInitialized) {
-                webView.evaluateJavascript(
-                    "window.onNativeEvent && window.onNativeEvent(${JSONObject.quote(event)}, $safe);",
-                    null
+    private fun startDurationTicker() {
+        timerJob?.cancel()
+        timerJob = mainScope.launch {
+            while (isActive) {
+                if (VpnState.isConnected && VpnState.connectedSinceMs > 0L) {
+                    val elapsedSec = ((System.currentTimeMillis() - VpnState.connectedSinceMs) / 1000L)
+                        .coerceAtLeast(0L)
+                    if (dashboardState.connectedDurationSec != elapsedSec) {
+                        dashboardState = dashboardState.copy(connectedDurationSec = elapsedSec)
+                    }
+                } else if (dashboardState.connectedDurationSec != 0L) {
+                    dashboardState = dashboardState.copy(connectedDurationSec = 0L)
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun syncVpnStateFromCore(appendChartSample: Boolean) {
+        val connected = VpnState.isConnected
+        val connecting = VpnState.isConnecting
+        val connState = when {
+            connected -> VpnConnectionState.CONNECTED
+            connecting -> VpnConnectionState.CONNECTING
+            else -> VpnConnectionState.DISCONNECTED
+        }
+
+        val downSpeed = if (connected) VpnState.downSpeedBps else 0L
+        val upSpeed = if (connected) VpnState.upSpeedBps else 0L
+
+        val nextDownHistory = when {
+            !connected -> emptyList()
+            appendChartSample -> (dashboardState.downloadHistory + downSpeed).takeLast(30)
+            else -> dashboardState.downloadHistory
+        }
+        val nextUpHistory = when {
+            !connected -> emptyList()
+            appendChartSample -> (dashboardState.uploadHistory + upSpeed).takeLast(30)
+            else -> dashboardState.uploadHistory
+        }
+
+        val activeProfileName = VpnState.activeProfileName.ifBlank {
+            val activeId = prefs().getString("active_profile_id", "").orEmpty()
+            findProfileById(activeId)?.optString("name").orEmpty()
+        }
+
+        val elapsedSec = if (connected && VpnState.connectedSinceMs > 0L) {
+            ((System.currentTimeMillis() - VpnState.connectedSinceMs) / 1000L).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val coreLabel = if (prefs().getBoolean("proxy_only", false)) {
+            "Mihomo · Proxy"
+        } else {
+            "Mihomo · TUN"
+        }
+
+        dashboardState = dashboardState.copy(
+            connectionState = connState,
+            connectedDurationSec = elapsedSec,
+            activeServerName = dashboardState.activeServerName.ifBlank { activeProfileName },
+            downloadSpeedBytes = downSpeed,
+            uploadSpeedBytes = upSpeed,
+            totalDownloadBytes = if (connected) VpnState.downTotalBytes else dashboardState.totalDownloadBytes,
+            totalUploadBytes = if (connected) VpnState.upTotalBytes else dashboardState.totalUploadBytes,
+            downloadHistory = nextDownHistory,
+            uploadHistory = nextUpHistory,
+            coreLabel = coreLabel
+        )
+
+        serversState = serversState.copy(isConnected = connected)
+
+        if (!connected && !connecting && VpnState.lastError.isNotBlank()) {
+            val err = VpnState.lastError
+            VpnState.lastError = ""
+            showToast(err)
+        }
+
+        // هنگام برقراری اتصال جدید، لیست سرورها و IP عمومی به‌صورت خودکار گرفته می‌شود
+        if (connected && !lastKnownConnected) {
+            fetchProxiesFromCore()
+            refreshPublicIp(useProxy = true)
+        } else if (!connected && lastKnownConnected) {
+            dashboardState = dashboardState.copy(
+                activePingMs = null,
+                publicIp = "",
+                countryName = "",
+                countryCode = "",
+                city = "",
+                isp = "",
+                ipError = null
+            )
+            loadOfflineServerPreview()
+        }
+        lastKnownConnected = connected
+    }
+
+    // -------------------------------------------------------------------------
+    // استعلام IP عمومی از مسیر پروکسی 127.0.0.1:7890
+    // -------------------------------------------------------------------------
+
+    private fun refreshPublicIp(useProxy: Boolean) {
+        ipJob?.cancel()
+        ipJob = mainScope.launch {
+            dashboardState = dashboardState.copy(
+                isLoadingIp = true,
+                ipError = null
+            )
+            val info = IpInfoFetcher.fetch(
+                useLocalProxy = useProxy,
+                proxyHost = "127.0.0.1",
+                proxyPort = VpnState.MIXED_PORT
+            )
+            dashboardState = dashboardState.copy(
+                isLoadingIp = false,
+                publicIp = info.ip,
+                countryName = info.country,
+                countryCode = info.countryCode,
+                city = info.city,
+                isp = info.isp,
+                ipError = info.error
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // مدیریت سرورها و تست پینگ از طریق کنترلر Mihomo (پورت 9090)
+    // -------------------------------------------------------------------------
+
+    private fun fetchProxiesFromCore() {
+        mainScope.launch {
+            if (!VpnState.isConnected) {
+                loadOfflineServerPreview()
+                return@launch
+            }
+            val parsed = withContext(Dispatchers.IO) {
+                val (code, body) = VpnState.mihomoApi("GET", "/proxies", null, 4000)
+                if (code !in 200..299 || !body.startsWith("{")) return@withContext null
+                parseMihomoProxiesJson(body)
+            } ?: return@launch
+
+            val existingPings = serversState.servers.associate { it.id to it.pingMs }
+            val merged = parsed.servers.map { item ->
+                if (item.pingMs == null && existingPings[item.id] != null) {
+                    item.copy(pingMs = existingPings[item.id])
+                } else {
+                    item
+                }
+            }
+
+            val activeItem = merged.firstOrNull { it.id == parsed.activeServerId }
+                ?: merged.firstOrNull()
+
+            serversState = serversState.copy(
+                servers = merged,
+                activeServerId = activeItem?.id.orEmpty(),
+                isConnected = true
+            )
+
+            if (activeItem != null) {
+                dashboardState = dashboardState.copy(
+                    activeServerName = activeItem.name,
+                    activeServerGroup = activeItem.groupName,
+                    activePingMs = activeItem.pingMs
                 )
             }
         }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        VpnState.uiListener = null
-        scope.cancel()
+    private fun loadOfflineServerPreview() {
+        mainScope.launch {
+            val activeId = prefs().getString("active_profile_id", "").orEmpty()
+            if (activeId.isBlank()) {
+                serversState = serversState.copy(
+                    servers = emptyList(),
+                    activeServerId = "",
+                    isConnected = false
+                )
+                dashboardState = dashboardState.copy(
+                    activeServerName = "",
+                    activeServerGroup = ""
+                )
+                return@launch
+            }
+
+            val profile = findProfileById(activeId)
+            val profileName = profile?.optString("name").orEmpty()
+            val preview = withContext(Dispatchers.IO) {
+                val file = File(profilesDir(), "$activeId.yaml")
+                if (!file.exists()) return@withContext emptyList<ServerItemUi>()
+                parseOfflineYamlNodes(file.readText(Charsets.UTF_8), profileName)
+            }
+
+            serversState = serversState.copy(
+                servers = preview,
+                activeServerId = preview.firstOrNull()?.id.orEmpty(),
+                isConnected = false
+            )
+            dashboardState = dashboardState.copy(
+                activeServerName = profileName,
+                activeServerGroup = ""
+            )
+        }
     }
+
+    private fun selectServer(server: ServerItemUi) {
+        if (!VpnState.isConnected) {
+            showToast(bi("برای تغییر سرور ابتدا VPN را متصل کنید.", "Connect VPN first to switch server."))
+            return
+        }
+        val group = server.groupName.ifBlank { "PROXY" }
+        mainScope.launch {
+            val (code, resp) = withContext(Dispatchers.IO) {
+                val encGroup = encodeSegment(group)
+                val payload = JSONObject().put("name", server.name).toString()
+                VpnState.mihomoApi("PUT", "/proxies/$encGroup", payload, 4000)
+            }
+            if (code in 200..299) {
+                serversState = serversState.copy(activeServerId = server.id)
+                dashboardState = dashboardState.copy(
+                    activeServerName = server.name,
+                    activeServerGroup = group,
+                    activePingMs = server.pingMs
+                )
+                showToast(bi("سرور روی «${server.name}» تنظیم شد.", "Switched to \"${server.name}\"."))
+                refreshPublicIp(useProxy = true)
+            } else {
+                showToast(
+                    bi(
+                        "تغییر سرور ناموفق بود: ${resp.take(80)}",
+                        "Failed to switch server: ${resp.take(80)}"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun testActiveServerPing() {
+        if (!VpnState.isConnected) {
+            showToast(bi("برای تست پینگ ابتدا متصل شوید.", "Connect VPN first to test ping."))
+            return
+        }
+        val activeServer = serversState.servers.firstOrNull { it.id == serversState.activeServerId }
+            ?: serversState.servers.firstOrNull()
+        if (activeServer != null) {
+            testSingleServerPing(activeServer)
+            return
+        }
+
+        // اگر لیست سرورها هنوز لود نشده بود، گروه اول را تست می‌کنیم
+        mainScope.launch {
+            dashboardState = dashboardState.copy(isTestingPing = true)
+            fetchProxiesFromCore()
+            val candidate = serversState.servers.firstOrNull { it.id == serversState.activeServerId }
+                ?: serversState.servers.firstOrNull()
+            if (candidate != null) {
+                val ms = withContext(Dispatchers.IO) { queryNodeDelay(candidate.name) }
+                val finalMs = if (ms > 0) ms else -1
+                dashboardState = dashboardState.copy(isTestingPing = false, activePingMs = finalMs)
+                updateServerPingInList(candidate.id, finalMs, testing = false)
+            } else {
+                dashboardState = dashboardState.copy(isTestingPing = false)
+            }
+        }
+    }
+
+    private fun testSingleServerPing(server: ServerItemUi) {
+        if (!VpnState.isConnected) {
+            showToast(bi("برای تست پینگ ابتدا VPN را متصل کنید.", "Connect VPN first to test latency."))
+            return
+        }
+        mainScope.launch {
+            updateServerPingInList(server.id, server.pingMs, testing = true)
+            val isActiveNode = server.id == serversState.activeServerId
+            if (isActiveNode) {
+                dashboardState = dashboardState.copy(isTestingPing = true)
+            }
+
+            val delayMs = withContext(Dispatchers.IO) {
+                queryNodeDelay(server.name)
+            }
+            val normalized = if (delayMs > 0) delayMs else -1
+
+            updateServerPingInList(server.id, normalized, testing = false)
+            if (isActiveNode) {
+                dashboardState = dashboardState.copy(
+                    isTestingPing = false,
+                    activePingMs = normalized
+                )
+            }
+        }
+    }
+
+    private fun testAllServersPing() {
+        if (!VpnState.isConnected) {
+            showToast(bi("برای تست پینگ همه سرورها ابتدا متصل شوید.", "Connect VPN first to test all servers."))
+            return
+        }
+        val targets = serversState.servers
+        if (targets.isEmpty()) return
+
+        batchPingJob?.cancel()
+        batchPingJob = mainScope.launch {
+            serversState = serversState.copy(
+                isBatchTesting = true,
+                batchTestedCount = 0,
+                batchTotalCount = targets.size,
+                servers = targets.map { it.copy(isTestingPing = true) }
+            )
+
+            val testedCounter = AtomicInteger(0)
+            val uniqueNames = targets.map { it.name }.distinct()
+            val delayByName = withContext(Dispatchers.IO) {
+                val sem = Semaphore(6)
+                uniqueNames.map { nodeName ->
+                    async {
+                        sem.withPermit {
+                            val raw = queryNodeDelay(nodeName)
+                            val normalized = if (raw > 0) raw else -1
+                            val done = testedCounter.incrementAndGet()
+                            withContext(Dispatchers.Main.immediate) {
+                                serversState = serversState.copy(
+                                    batchTestedCount = done.coerceAtMost(targets.size),
+                                    servers = serversState.servers.map { item ->
+                                        if (item.name == nodeName) {
+                                            item.copy(pingMs = normalized, isTestingPing = false)
+                                        } else {
+                                            item
+                                        }
+                                    }
+                                )
+                            }
+                            nodeName to normalized
+                        }
+                    }
+                }.awaitAll().toMap()
+            }
+
+            val updatedList = serversState.servers.map { item ->
+                item.copy(
+                    pingMs = delayByName[item.name] ?: item.pingMs,
+                    isTestingPing = false
+                )
+            }
+            val activeNode = updatedList.firstOrNull { it.id == serversState.activeServerId }
+
+            serversState = serversState.copy(
+                servers = updatedList,
+                isBatchTesting = false,
+                batchTestedCount = updatedList.size,
+                batchTotalCount = updatedList.size
+            )
+            if (activeNode != null) {
+                dashboardState = dashboardState.copy(activePingMs = activeNode.pingMs)
+            }
+
+            val healthy = updatedList.count { (it.pingMs ?: -1) > 0 }
+            showToast(
+                bi(
+                    "تست پینگ انجام شد ($healthy سرور در دسترس).",
+                    "Ping test completed ($healthy reachable)."
+                )
+            )
+        }
+    }
+
+    private fun updateServerPingInList(serverId: String, pingMs: Int?, testing: Boolean) {
+        serversState = serversState.copy(
+            servers = serversState.servers.map { item ->
+                if (item.id == serverId) {
+                    item.copy(pingMs = pingMs, isTestingPing = testing)
+                } else {
+                    item
+                }
+            }
+        )
+    }
+
+    private fun queryNodeDelay(proxyName: String): Int {
+        val enc = encodeSegment(proxyName)
+        val (code, body) = VpnState.mihomoApi(
+            method = "GET",
+            path = "/proxies/$enc/delay?timeout=4500&url=http://www.gstatic.com/generate_204",
+            body = null,
+            timeoutMs = 6000
+        )
+        return if (code in 200..299 && body.startsWith("{")) {
+            JSONObject(body).optInt("delay", 0)
+        } else {
+            0
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // مدیریت اشتراک‌ها و کانفیگ مستقیم
+    // -------------------------------------------------------------------------
+
+    private fun refreshSubscriptionsUi(statusMessage: String? = null) {
+        val activeId = prefs().getString("active_profile_id", "").orEmpty()
+        val arr = loadProfilesArray()
+        val existingUpdating = subscriptionsState.subscriptions.associate { it.id to it.isUpdating }
+        val existingErrors = subscriptionsState.subscriptions.associate { it.id to it.errorMessage }
+
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id")
+                if (id.isBlank()) continue
+                val sourceStr = obj.optString("source_type", SubscriptionSourceType.URL.name)
+                val sourceType = runCatching { SubscriptionSourceType.valueOf(sourceStr) }
+                    .getOrDefault(SubscriptionSourceType.URL)
+
+                val upload = obj.optLong("upload", 0L)
+                val download = obj.optLong("download", 0L)
+                val total = obj.optLong("total", 0L)
+                val expire = obj.optLong("expire", -1L)
+                val hasTraffic = total > 0L || upload > 0L || download > 0L
+
+                add(
+                    SubscriptionItemUi(
+                        id = id,
+                        name = obj.optString("name", "Subscription"),
+                        url = obj.optString("url", ""),
+                        sourceType = sourceType,
+                        serverCount = obj.optInt("node_count", 0),
+                        usedBytes = if (hasTraffic) upload + download else null,
+                        totalBytes = if (total > 0L) total else null,
+                        expireTimestampSec = if (expire >= 0L && obj.has("expire")) expire else null,
+                        lastUpdatedMillis = obj.optLong("updated_at", 0L).takeIf { it > 0L },
+                        autoUpdateEnabled = obj.optBoolean("auto_update", true),
+                        isUpdating = existingUpdating[id] ?: false,
+                        errorMessage = existingErrors[id]
+                    )
+                )
+            }
+        }
+
+        subscriptionsState = subscriptionsState.copy(
+            subscriptions = list,
+            activeSubscriptionId = activeId,
+            statusMessage = statusMessage
+        )
+    }
+
+    private fun selectSubscription(sub: SubscriptionItemUi) {
+        prefs().edit().putString("active_profile_id", sub.id).apply()
+        subscriptionsState = subscriptionsState.copy(activeSubscriptionId = sub.id)
+
+        if (VpnState.isConnected) {
+            mainScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    reloadMihomoFromProfileFile(sub.id, sub.name)
+                }
+                if (ok) {
+                    fetchProxiesFromCore()
+                    showToast(bi("اشتراک «${sub.name}» فعال شد.", "Activated \"${sub.name}\"."))
+                } else {
+                    showToast(bi("خطا در بارگذاری اشتراک روی هسته.", "Failed to reload profile."))
+                }
+            }
+        } else {
+            loadOfflineServerPreview()
+            showToast(bi("اشتراک فعال روی «${sub.name}» تنظیم شد.", "Selected \"${sub.name}\"."))
+        }
+    }
+
+    private fun fetchSubscriptionUrl(
+        customName: String,
+        urlStr: String,
+        existingId: String,
+        autoUpdate: Boolean
+    ) {
+        val cleanUrl = urlStr.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            showToast(bi("لینک اشتراک باید با http:// یا https:// شروع شود.", "URL must start with http:// or https://"))
+            return
+        }
+
+        mainScope.launch {
+            if (existingId.isNotBlank()) {
+                setSubscriptionUpdating(existingId, updating = true, error = null)
+            } else {
+                subscriptionsState = subscriptionsState.copy(
+                    isUpdatingAll = true,
+                    statusMessage = bi("در حال دریافت اشتراک...", "Fetching subscription...")
+                )
+            }
+
+            val result = withContext(Dispatchers.IO) {
+                downloadAndStoreSubscription(customName, cleanUrl, existingId, autoUpdate)
+            }
+
+            result.onSuccess { entry ->
+                val savedId = entry.optString("id")
+                val savedName = entry.optString("name")
+                if (VpnState.isConnected && prefs().getString("active_profile_id", "") == savedId) {
+                    withContext(Dispatchers.IO) {
+                        reloadMihomoFromProfileFile(savedId, savedName)
+                    }
+                    fetchProxiesFromCore()
+                } else if (!VpnState.isConnected) {
+                    loadOfflineServerPreview()
+                }
+                setSubscriptionUpdating(savedId, updating = false, error = null)
+                subscriptionsState = subscriptionsState.copy(isUpdatingAll = false)
+                refreshSubscriptionsUi(statusMessage = null)
+                showToast(bi("اشتراک «$savedName» با موفقیت ذخیره شد.", "Saved \"$savedName\"."))
+            }.onFailure { err ->
+                val msg = (err.message ?: bi("خطا در دریافت اشتراک", "Failed to fetch subscription")).take(220)
+                if (existingId.isNotBlank()) {
+                    setSubscriptionUpdating(existingId, updating = false, error = msg)
+                } else {
+                    subscriptionsState = subscriptionsState.copy(
+                        isUpdatingAll = false,
+                        statusMessage = msg
+                    )
+                }
+                showToast(msg)
+            }
+        }
+    }
+
+    private fun updateAllSubscriptions() {
+        val urlSubs = subscriptionsState.subscriptions.filter {
+            it.sourceType == SubscriptionSourceType.URL && it.url.isNotBlank()
+        }
+        if (urlSubs.isEmpty()) return
+
+        mainScope.launch {
+            subscriptionsState = subscriptionsState.copy(
+                isUpdatingAll = true,
+                statusMessage = bi("در حال بروزرسانی همه اشتراک‌ها...", "Updating all subscriptions...")
+            )
+            var okCount = 0
+            for (sub in urlSubs) {
+                setSubscriptionUpdating(sub.id, updating = true, error = null)
+                val res = withContext(Dispatchers.IO) {
+                    downloadAndStoreSubscription(sub.name, sub.url, sub.id, sub.autoUpdateEnabled)
+                }
+                res.onSuccess {
+                    okCount++
+                    setSubscriptionUpdating(sub.id, updating = false, error = null)
+                }.onFailure { err ->
+                    setSubscriptionUpdating(sub.id, updating = false, error = err.message?.take(140))
+                }
+            }
+            subscriptionsState = subscriptionsState.copy(isUpdatingAll = false)
+            refreshSubscriptionsUi(statusMessage = null)
+
+            if (VpnState.isConnected) {
+                val activeId = prefs().getString("active_profile_id", "").orEmpty()
+                val activeProfile = findProfileById(activeId)
+                if (activeProfile != null) {
+                    withContext(Dispatchers.IO) {
+                        reloadMihomoFromProfileFile(activeId, activeProfile.optString("name"))
+                    }
+                    fetchProxiesFromCore()
+                }
+            } else {
+                loadOfflineServerPreview()
+            }
+
+            showToast(
+                bi(
+                    "$okCount از ${urlSubs.size} اشتراک بروزرسانی شد.",
+                    "Updated $okCount of ${urlSubs.size} subscriptions."
+                )
+            )
+        }
+    }
+
+    private fun importDirectConfig(name: String, rawConfig: String) {
+        val trimmed = rawConfig.trim()
+        if (trimmed.isEmpty()) return
+
+        mainScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val yaml = normalizeToClashYaml(trimmed)
+                    val nodeCount = countYamlProxies(yaml)
+                    if (nodeCount == 0 && !yaml.contains("proxies:", ignoreCase = true)) {
+                        throw IllegalArgumentException(
+                            bi(
+                                "فرمت کانفیگ معتبر نیست (Clash YAML یا لینک اشتراک پشتیبانی می‌شود).",
+                                "Invalid config format (provide Clash YAML with proxies: section)."
+                            )
+                        )
+                    }
+
+                    val id = UUID.randomUUID().toString().substring(0, 8)
+                    val finalName = name.trim().ifBlank { bi("کانفیگ مستقیم", "Direct Config") }
+                    File(profilesDir(), "$id.yaml").writeText(yaml, Charsets.UTF_8)
+
+                    val entry = JSONObject().apply {
+                        put("id", id)
+                        put("name", finalName)
+                        put("url", trimmed.take(512))
+                        put("source_type", SubscriptionSourceType.DIRECT_CONFIG.name)
+                        put("node_count", nodeCount)
+                        put("auto_update", false)
+                        put("updated_at", System.currentTimeMillis())
+                    }
+
+                    val arr = loadProfilesArray()
+                    arr.put(entry)
+                    saveProfilesArray(arr)
+                    prefs().edit().putString("active_profile_id", id).apply()
+                    entry
+                }
+            }
+
+            result.onSuccess { entry ->
+                val id = entry.optString("id")
+                val finalName = entry.optString("name")
+                refreshSubscriptionsUi(statusMessage = null)
+                if (VpnState.isConnected) {
+                    withContext(Dispatchers.IO) { reloadMihomoFromProfileFile(id, finalName) }
+                    fetchProxiesFromCore()
+                } else {
+                    loadOfflineServerPreview()
+                }
+                showToast(bi("کانفیگ «$finalName» اضافه شد.", "Imported \"$finalName\"."))
+            }.onFailure { err ->
+                showToast(err.message ?: bi("خطا در وارد کردن کانفیگ", "Import failed"))
+            }
+        }
+    }
+
+    private fun editSubscription(id: String, newName: String, newUrl: String, autoUpdate: Boolean) {
+        val arr = loadProfilesArray()
+        val newArr = JSONArray()
+        var isDirect = false
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("id") == id) {
+                isDirect = obj.optString("source_type") == SubscriptionSourceType.DIRECT_CONFIG.name
+                obj.put("name", newName)
+                obj.put("url", newUrl)
+                obj.put("auto_update", autoUpdate)
+                obj.put("updated_at", System.currentTimeMillis())
+                if (isDirect && newUrl.contains("proxies:", ignoreCase = true)) {
+                    File(profilesDir(), "$id.yaml").writeText(newUrl, Charsets.UTF_8)
+                    obj.put("node_count", countYamlProxies(newUrl))
+                }
+            }
+            newArr.put(obj)
+        }
+
+        saveProfilesArray(newArr)
+        refreshSubscriptionsUi(statusMessage = null)
+        showToast(bi("تغییرات اشتراک ذخیره شد.", "Profile updated."))
+    }
+
+    private fun deleteSubscription(sub: SubscriptionItemUi) {
+        val arr = loadProfilesArray()
+        val newArr = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (obj.optString("id") != sub.id) newArr.put(obj)
+        }
+        saveProfilesArray(newArr)
+        File(profilesDir(), "${sub.id}.yaml").delete()
+
+        if (prefs().getString("active_profile_id", "") == sub.id) {
+            val nextId = if (newArr.length() > 0) newArr.getJSONObject(0).optString("id") else ""
+            prefs().edit().putString("active_profile_id", nextId).apply()
+        }
+
+        refreshSubscriptionsUi(statusMessage = null)
+        if (!VpnState.isConnected) {
+            loadOfflineServerPreview()
+        }
+        showToast(bi("اشتراک «${sub.name}» حذف شد.", "Deleted \"${sub.name}\"."))
+    }
+
+    private fun setSubscriptionUpdating(id: String, updating: Boolean, error: String?) {
+        subscriptionsState = subscriptionsState.copy(
+            subscriptions = subscriptionsState.subscriptions.map { item ->
+                if (item.id == id) {
+                    item.copy(isUpdating = updating, errorMessage = error)
+                } else {
+                    item
+                }
+            }
+        )
+    }
+
+    private fun downloadAndStoreSubscription(
+        customName: String,
+        cleanUrl: String,
+        existingId: String,
+        autoUpdate: Boolean
+    ): Result<JSONObject> = runCatching {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 15000
+                readTimeout = 20000
+                setRequestProperty("User-Agent", "FlClash/0.8.0 clash.meta mihomo")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            val rawBody = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val body = normalizeToClashYaml(rawBody)
+            if (!body.contains("proxies:", ignoreCase = true)) {
+                throw IllegalArgumentException(
+                    bi(
+                        "پاسخ این لینک به فرمت Clash YAML (دارای بخش proxies:) نیست.",
+                        "Response is not a valid Clash YAML (missing proxies: section)."
+                    )
+                )
+            }
+
+            val userInfoHeader = conn.getHeaderField("Subscription-Userinfo")
+                ?: conn.getHeaderField("subscription-userinfo")
+                ?: ""
+            val info = parseUserInfo(userInfoHeader)
+            val detectedName = customName.trim().ifBlank {
+                parseProfileTitle(conn, bi("پروفایل اشتراک", "Subscription"))
+            }
+            val nodeCount = countYamlProxies(body)
+            val id = existingId.trim().ifBlank { UUID.randomUUID().toString().substring(0, 8) }
+
+            File(profilesDir(), "$id.yaml").writeText(body, Charsets.UTF_8)
+
+            val entry = JSONObject().apply {
+                put("id", id)
+                put("name", detectedName)
+                put("url", cleanUrl)
+                put("source_type", SubscriptionSourceType.URL.name)
+                put("upload", info.optLong("upload", 0L))
+                put("download", info.optLong("download", 0L))
+                put("total", info.optLong("total", 0L))
+                if (info.has("expire")) {
+                    put("expire", info.optLong("expire", 0L))
+                }
+                put("node_count", nodeCount)
+                put("auto_update", autoUpdate)
+                put("updated_at", System.currentTimeMillis())
+            }
+
+            val arr = loadProfilesArray()
+            val newArr = JSONArray()
+            var replaced = false
+            for (i in 0 until arr.length()) {
+                val old = arr.optJSONObject(i) ?: continue
+                if (old.optString("id") == id) {
+                    newArr.put(entry)
+                    replaced = true
+                } else {
+                    newArr.put(old)
+                }
+            }
+            if (!replaced) newArr.put(entry)
+
+            saveProfilesArray(newArr)
+            prefs().edit().putString("active_profile_id", id).apply()
+            entry
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun reloadMihomoFromProfileFile(profileId: String, profileName: String): Boolean {
+        val rawFile = File(profilesDir(), "$profileId.yaml")
+        if (!rawFile.exists()) return false
+        val body = rawFile.readText(Charsets.UTF_8)
+        val basePatched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret)
+        val finalYaml = VpnSettingsPrefs.patchMihomoConfig(this, basePatched)
+
+        val cfgFile = File(File(filesDir, "mihomo").apply { mkdirs() }, "config.yaml")
+        cfgFile.writeText(finalYaml, Charsets.UTF_8)
+
+        val reloadBody = JSONObject().put("path", cfgFile.absolutePath).toString()
+        val (code, _) = VpnState.mihomoApi("PUT", "/configs?force=true", reloadBody, 5000)
+        if (code in 200..299) {
+            VpnState.activeProfileName = profileName
+            VpnState.emitState()
+            return true
+        }
+        return false
+    }
+
+    // -------------------------------------------------------------------------
+    // پارسرهای کمکی Mihomo، YAML و هدرهای اشتراک
+    // -------------------------------------------------------------------------
+
+    private data class ParsedProxiesResult(
+        val servers: List<ServerItemUi>,
+        val activeServerId: String
+    )
+
+    private fun parseMihomoProxiesJson(jsonStr: String): ParsedProxiesResult {
+        val root = JSONObject(jsonStr)
+        val proxiesObj = root.optJSONObject("proxies") ?: return ParsedProxiesResult(emptyList(), "")
+        val metaGroupTypes = setOf("selector", "urltest", "fallback", "loadbalance", "relay")
+        val builtinNames = setOf("DIRECT", "REJECT", "PASS", "COMPATIBLE")
+
+        val selectorGroups = mutableListOf<Pair<String, JSONObject>>()
+        val keys = proxiesObj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key.equals("GLOBAL", ignoreCase = true)) continue
+            val obj = proxiesObj.optJSONObject(key) ?: continue
+            val type = obj.optString("type").lowercase(Locale.US)
+            if (type == "selector" && obj.optJSONArray("all") != null) {
+                selectorGroups.add(key to obj)
+            }
+        }
+
+        // اگر هیچ گروه Selector نبود، از GLOBAL استفاده شود
+        if (selectorGroups.isEmpty()) {
+            proxiesObj.optJSONObject("GLOBAL")?.let { globalObj ->
+                selectorGroups.add("GLOBAL" to globalObj)
+            }
+        }
+
+        val items = mutableListOf<ServerItemUi>()
+        var primaryActiveId = ""
+
+        for ((groupName, groupObj) in selectorGroups) {
+            val nowSelected = groupObj.optString("now", "")
+            val allArr = groupObj.optJSONArray("all") ?: continue
+
+            for (i in 0 until allArr.length()) {
+                val nodeName = allArr.optString(i).trim()
+                if (nodeName.isEmpty() || nodeName.uppercase(Locale.US) in builtinNames) continue
+                val nodeObj = proxiesObj.optJSONObject(nodeName)
+                val nodeType = nodeObj?.optString("type").orEmpty()
+                if (nodeType.lowercase(Locale.US) in metaGroupTypes) continue
+
+                val history = nodeObj?.optJSONArray("history")
+                val latestDelay = if (history != null && history.length() > 0) {
+                    val d = history.optJSONObject(history.length() - 1)?.optInt("delay", 0) ?: 0
+                    if (d > 0) d else null
+                } else {
+                    null
+                }
+
+                val itemId = "$groupName::$nodeName"
+                if (primaryActiveId.isEmpty() && nodeName == nowSelected) {
+                    primaryActiveId = itemId
+                }
+
+                items.add(
+                    ServerItemUi(
+                        id = itemId,
+                        name = nodeName,
+                        protocol = nodeType,
+                        groupName = groupName,
+                        countryCode = detectCountryCodeFromName(nodeName),
+                        pingMs = latestDelay
+                    )
+                )
+            }
+        }
+
+        return ParsedProxiesResult(
+            servers = items,
+            activeServerId = primaryActiveId.ifBlank { items.firstOrNull()?.id.orEmpty() }
+        )
+    }
+
+    private fun parseOfflineYamlNodes(yaml: String, groupFallback: String): List<ServerItemUi> {
+        val result = mutableListOf<ServerItemUi>()
+        var inProxies = false
+        val nameRegex = Regex("""name\s*:\s*["']?([^"',}\n]+)["']?""")
+        val typeRegex = Regex("""type\s*:\s*["']?([^"',}\n]+)["']?""")
+        val groupLabel = groupFallback.ifBlank { "Profile" }
+
+        yaml.lineSequence().forEachIndexed { idx, line ->
+            val isTop = line.isNotEmpty() && !line[0].isWhitespace() && !line.trimStart().startsWith("#")
+            if (isTop) {
+                inProxies = line.trim().lowercase(Locale.US).startsWith("proxies:")
+            } else if (inProxies && line.trimStart().startsWith("-")) {
+                val name = nameRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    val proto = typeRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    result.add(
+                        ServerItemUi(
+                            id = "offline::$idx::$name",
+                            name = name,
+                            protocol = proto,
+                            groupName = groupLabel,
+                            countryCode = detectCountryCodeFromName(name)
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    private fun normalizeToClashYaml(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.contains("proxies:", ignoreCase = true)) return trimmed
+        // اگر محتوا به صورت Base64 کد شده باشد و داخلش YAML باشد
+        val decoded = runCatching {
+            val clean = trimmed.replace("\n", "").replace("\r", "")
+            String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull()
+        if (!decoded.isNullOrBlank() && decoded.contains("proxies:", ignoreCase = true)) {
+            return decoded
+        }
+        return trimmed
+    }
+
+    private fun detectCountryCodeFromName(name: String): String {
+        val codePoints = name.codePoints().toArray()
+        for (i in 0 until codePoints.size - 1) {
+            val a = codePoints[i]
+            val b = codePoints[i + 1]
+            if (a in 0x1F1E6..0x1F1FF && b in 0x1F1E6..0x1F1FF) {
+                val c1 = ('A'.code + (a - 0x1F1E6)).toChar()
+                val c2 = ('A'.code + (b - 0x1F1E6)).toChar()
+                return "$c1$c2"
+            }
+        }
+        return ""
+    }
+
+    private fun parseUserInfo(header: String): JSONObject {
+        val out = JSONObject()
+        Regex("""([a-zA-Z]+)\s*=\s*(\d+)""").findAll(header).forEach { m ->
+            val k = m.groupValues[1].lowercase(Locale.US)
+            val v = m.groupValues[2].toLongOrNull() ?: 0L
+            out.put(k, v)
+        }
+        return out
+    }
+
+    private fun parseProfileTitle(conn: HttpURLConnection, fallback: String): String {
+        val pt = conn.getHeaderField("profile-title") ?: conn.getHeaderField("Profile-Title")
+        if (!pt.isNullOrBlank()) {
+            return if (pt.startsWith("base64:", ignoreCase = true)) {
+                try {
+                    String(
+                        Base64.decode(pt.substringAfter(":").trim(), Base64.DEFAULT),
+                        Charsets.UTF_8
+                    ).trim()
+                } catch (_: Exception) {
+                    fallback
+                }
+            } else {
+                pt.trim()
+            }
+        }
+        val cd = conn.getHeaderField("Content-Disposition") ?: ""
+        val utf8 = Regex("""filename\*=UTF-8''([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(cd)?.groupValues?.getOrNull(1)
+        if (!utf8.isNullOrBlank()) {
+            return try {
+                URLDecoder.decode(utf8, "UTF-8").removeSuffix(".yaml").removeSuffix(".yml")
+            } catch (_: Exception) {
+                utf8
+            }
+        }
+        val plain = Regex("""filename="?([^";]+)"?""", RegexOption.IGNORE_CASE)
+            .find(cd)?.groupValues?.getOrNull(1)
+        if (!plain.isNullOrBlank()) return plain.trim().removeSuffix(".yaml").removeSuffix(".yml")
+        return fallback
+    }
+
+    private fun countYamlProxies(yaml: String): Int {
+        var inProxies = false
+        var count = 0
+        yaml.lineSequence().forEach { line ->
+            val isTop = line.isNotEmpty() && !line[0].isWhitespace() && !line.trimStart().startsWith("#")
+            if (isTop) {
+                inProxies = line.trim().lowercase(Locale.US).startsWith("proxies:")
+            } else if (inProxies && Regex("""^\s*-\s*\{?\s*name\s*:""").containsMatchIn(line)) {
+                count++
+            }
+        }
+        return count
+    }
+
+    // -------------------------------------------------------------------------
+    // توابع کمکی Prefs، رنگ‌ها و Snackbar
+    // -------------------------------------------------------------------------
+
+    private fun syncLegacyPrefsFromCoreSettings(core: VpnCoreSettings) {
+        val excluded = if (core.splitTunnelMode == SplitTunnelMode.BYPASS_SELECTED) {
+            HashSet(core.splitTunnelPackages)
+        } else {
+            emptySet()
+        }
+        prefs().edit()
+            .putStringSet("excluded_apps", excluded)
+            .apply()
+    }
+
+    private fun buildAccentSwatches(): List<AccentSwatchUi> = listOf(
+        AccentSwatchUi(AccentPalette.EMERALD.id, "زمردی", "Emerald", AccentPalette.EMERALD.previewColor),
+        AccentSwatchUi(AccentPalette.OCEAN.id, "اقیانوسی", "Ocean", AccentPalette.OCEAN.previewColor),
+        AccentSwatchUi(AccentPalette.PURPLE.id, "بنفش", "Purple", AccentPalette.PURPLE.previewColor),
+        AccentSwatchUi(AccentPalette.AMBER.id, "طلایی", "Amber", AccentPalette.AMBER.previewColor),
+        AccentSwatchUi(AccentPalette.CRIMSON.id, "قرمز", "Crimson", AccentPalette.CRIMSON.previewColor),
+        AccentSwatchUi(AccentPalette.CYAN.id, "فیروزه‌ای", "Cyan", AccentPalette.CYAN.previewColor)
+    )
+
+    private fun readAppVersionName(): String = runCatching {
+        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        pi.versionName ?: "1.0.0"
+    }.getOrDefault("1.0.0")
 
     private fun prefs() = getSharedPreferences("vpn_prefs", Context.MODE_PRIVATE)
     private fun profilesDir(): File = File(filesDir, "profiles").apply { mkdirs() }
@@ -152,433 +1329,17 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
-    private fun encodeSegment(name: String): String {
-        return URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-    }
+    private fun encodeSegment(name: String): String =
+        URLEncoder.encode(name, "UTF-8").replace("+", "%20")
 
-    private fun parseUserInfo(header: String): JSONObject {
-        val out = JSONObject()
-        Regex("""([a-zA-Z]+)\s*=\s*(\d+)""").findAll(header).forEach { m ->
-            val k = m.groupValues[1].lowercase(Locale.US)
-            val v = m.groupValues[2].toLongOrNull() ?: 0L
-            out.put(k, v)
-        }
-        return out
-    }
-
-    private fun parseProfileTitle(conn: HttpURLConnection, fallback: String): String {
-        val pt = conn.getHeaderField("profile-title") ?: conn.getHeaderField("Profile-Title")
-        if (!pt.isNullOrBlank()) {
-            return if (pt.startsWith("base64:", ignoreCase = true)) {
-                try {
-                    String(Base64.decode(pt.substringAfter(":").trim(), Base64.DEFAULT), Charsets.UTF_8).trim()
-                } catch (_: Exception) { fallback }
-            } else pt.trim()
-        }
-        val cd = conn.getHeaderField("Content-Disposition") ?: ""
-        val utf8 = Regex("""filename\*=UTF-8''([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.groupValues?.getOrNull(1)
-        if (!utf8.isNullOrBlank()) {
-            return try { URLDecoder.decode(utf8, "UTF-8").removeSuffix(".yaml").removeSuffix(".yml") } catch (_: Exception) { utf8 }
-        }
-        val plain = Regex("""filename="?([^";]+)"?""", RegexOption.IGNORE_CASE).find(cd)?.groupValues?.getOrNull(1)
-        if (!plain.isNullOrBlank()) return plain.trim().removeSuffix(".yaml").removeSuffix(".yml")
-        return fallback
-    }
-
-    private fun countYamlProxies(yaml: String): Int {
-        var inProxies = false
-        var count = 0
-        yaml.lineSequence().forEach { line ->
-            val isTop = line.isNotEmpty() && !line[0].isWhitespace() && !line.trimStart().startsWith("#")
-            if (isTop) {
-                inProxies = line.trim().lowercase(Locale.US).startsWith("proxies:")
-            } else if (inProxies && Regex("""^\s*-\s*\{?\s*name\s*:""").containsMatchIn(line)) {
-                count++
-            }
-        }
-        return count
-    }
-
-    inner class VpnBridge {
-
-        @JavascriptInterface
-        fun getClipboard(): String {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            return cm.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()?.trim() ?: ""
-        }
-
-        @JavascriptInterface
-        fun copyText(text: String) {
-            runOnUiThread {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("ali_vpn", text))
-            }
-        }
-
-        @JavascriptInterface
-        fun getVpnState(): String = VpnState.toJson().toString()
-
-        @JavascriptInterface
-        fun hasCrashLog(): Boolean = CrashLog.hasCrash(applicationContext)
-
-        @JavascriptInterface
-        fun getProfiles(): String {
-            val out = JSONObject()
-            out.put("active_id", prefs().getString("active_profile_id", ""))
-            out.put("profiles", loadProfilesArray())
-            return out.toString()
-        }
-
-        @JavascriptInterface
-        fun fetchProfile(customName: String, urlStr: String, existingId: String) {
-            scope.launch {
-                val cleanUrl = urlStr.trim()
-                if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
-                    sendToWeb("profile_result", JSONObject().put("ok", false).put("error", "لینک ساب باید با http:// یا https:// شروع شود.").toString())
-                    return@launch
-                }
-                var conn: HttpURLConnection? = null
-                try {
-                    conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = true
-                        connectTimeout = 15000
-                        readTimeout = 20000
-                        setRequestProperty("User-Agent", "FlClash/0.8.0 clash.meta mihomo")
-                    }
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw Exception("سرور ساب کد خطای HTTP $code برگرداند.")
-                    }
-                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    if (!body.contains("proxies:", ignoreCase = true)) {
-                        throw Exception("پاسخ این لینک به فرمت Clash YAML (دارای بخش proxies:) نیست.")
-                    }
-
-                    val userInfoHeader = conn.getHeaderField("Subscription-Userinfo")
-                        ?: conn.getHeaderField("subscription-userinfo")
-                        ?: ""
-                    val info = parseUserInfo(userInfoHeader)
-                    val detectedName = customName.trim().ifBlank { parseProfileTitle(conn, "پروفایل اشتراک") }
-                    val nodeCount = countYamlProxies(body)
-
-                    val id = existingId.trim().ifBlank { UUID.randomUUID().toString().substring(0, 8) }
-                    File(profilesDir(), "$id.yaml").writeText(body, Charsets.UTF_8)
-
-                    val arr = loadProfilesArray()
-                    val newArr = JSONArray()
-                    var replaced = false
-                    val entry = JSONObject().apply {
-                        put("id", id)
-                        put("name", detectedName)
-                        put("url", cleanUrl)
-                        put("upload", info.optLong("upload", 0L))
-                        put("download", info.optLong("download", 0L))
-                        put("total", info.optLong("total", 0L))
-                        put("expire", info.optLong("expire", 0L))
-                        put("node_count", nodeCount)
-                        put("updated_at", System.currentTimeMillis())
-                    }
-
-                    for (i in 0 until arr.length()) {
-                        val old = arr.optJSONObject(i) ?: continue
-                        if (old.optString("id") == id) {
-                            newArr.put(entry)
-                            replaced = true
-                        } else {
-                            newArr.put(old)
-                        }
-                    }
-                    if (!replaced) newArr.put(entry)
-
-                    saveProfilesArray(newArr)
-                    prefs().edit().putString("active_profile_id", id).apply()
-
-                    if (VpnState.isConnected) {
-                        val cfgFile = File(File(filesDir, "mihomo"), "config.yaml")
-                        val patched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret)
-                        cfgFile.writeText(patched, Charsets.UTF_8)
-                        val reloadBody = JSONObject().put("path", cfgFile.absolutePath).toString()
-                        VpnState.mihomoApi("PUT", "/configs?force=true", reloadBody, 5000)
-                        VpnState.activeProfileName = detectedName
-                        VpnState.emitState()
-                    }
-
-                    sendToWeb(
-                        "profile_result",
-                        JSONObject().put("ok", true).put("profile", entry).toString()
-                    )
-                } catch (e: Exception) {
-                    sendToWeb(
-                        "profile_result",
-                        JSONObject().put("ok", false).put("error", (e.message ?: "خطا در دریافت ساب").take(260)).toString()
-                    )
-                } finally {
-                    try { conn?.disconnect() } catch (_: Exception) {}
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun setActiveProfile(id: String) {
-            prefs().edit().putString("active_profile_id", id).apply()
-            sendToWeb("profiles_changed", getProfiles())
-        }
-
-        @JavascriptInterface
-        fun deleteProfile(id: String) {
-            val arr = loadProfilesArray()
-            val newArr = JSONArray()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optString("id") != id) newArr.put(obj)
-            }
-            saveProfilesArray(newArr)
-            File(profilesDir(), "$id.yaml").delete()
-            if (prefs().getString("active_profile_id", "") == id) {
-                val nextId = if (newArr.length() > 0) newArr.getJSONObject(0).optString("id") else ""
-                prefs().edit().putString("active_profile_id", nextId).apply()
-            }
-            sendToWeb("profiles_changed", getProfiles())
-        }
-
-        @JavascriptInterface
-        fun connectVpn() {
-            val activeId = prefs().getString("active_profile_id", "").orEmpty()
-            val profile = if (activeId.isNotBlank()) findProfileById(activeId) else null
-            if (profile == null) {
-                sendToWeb("toast", JSONObject().put("msg", "ابتدا در تب اشتراک، لینک ساب را اضافه کن").toString())
-                return
-            }
-            val pname = profile.optString("name", "Ali VPN")
-            val proxyOnly = prefs().getBoolean("proxy_only", false)
-            runOnUiThread {
-                if (proxyOnly) {
-                    launchVpnService(activeId, pname)
-                    return@runOnUiThread
-                }
-                val prepIntent = VpnService.prepare(this@MainActivity)
-                if (prepIntent != null) {
-                    pendingProfileId = activeId
-                    pendingProfileName = pname
-                    vpnPermissionLauncher.launch(prepIntent)
-                } else {
-                    launchVpnService(activeId, pname)
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun disconnectVpn() {
-            val intent = Intent(this@MainActivity, VpnCoreService::class.java).apply {
-                action = VpnCoreService.ACTION_STOP
-            }
-            startService(intent)
-        }
-
-        @JavascriptInterface
-        fun fetchProxies() {
-            scope.launch {
-                if (!VpnState.isConnected) {
-                    sendToWeb("proxies_result", JSONObject().put("ok", false).put("offline", true).toString())
-                    return@launch
-                }
-                val (code, body) = VpnState.mihomoApi("GET", "/proxies", null, 4000)
-                if (code in 200..299 && body.startsWith("{")) {
-                    sendToWeb("proxies_result", JSONObject().put("ok", true).put("data", JSONObject(body)).toString())
-                } else {
-                    sendToWeb("proxies_result", JSONObject().put("ok", false).put("error", body.take(200)).toString())
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun selectProxy(groupName: String, proxyName: String) {
-            scope.launch {
-                val encodedGroup = encodeSegment(groupName)
-                val payload = JSONObject().put("name", proxyName).toString()
-                val (code, resp) = VpnState.mihomoApi("PUT", "/proxies/$encodedGroup", payload, 4000)
-                if (code in 200..299) {
-                    sendToWeb("toast", JSONObject().put("msg", "✅ روی «$proxyName» تنظیم شد").toString())
-                    fetchProxies()
-                } else {
-                    sendToWeb("toast", JSONObject().put("msg", "❌ تغییر نود ناموفق بود: ${resp.take(60)}").toString())
-                }
-            }
-        }
-
-        @JavascriptInterface
-        fun testDelay(proxyName: String) {
-            scope.launch {
-                val enc = encodeSegment(proxyName)
-                val (code, body) = VpnState.mihomoApi(
-                    "GET",
-                    "/proxies/$enc/delay?timeout=4500&url=http://www.gstatic.com/generate_204",
-                    null,
-                    6000
-                )
-                val delayMs = if (code in 200..299 && body.startsWith("{")) {
-                    JSONObject(body).optInt("delay", 0)
-                } else 0
-                sendToWeb(
-                    "delay_single",
-                    JSONObject().put("name", proxyName).put("delay", delayMs).toString()
-                )
-            }
-        }
-
-        @JavascriptInterface
-        fun testGroupAndPickBest(groupName: String, pickBest: Boolean) {
-            scope.launch {
-                if (!VpnState.isConnected) {
-                    sendToWeb("toast", JSONObject().put("msg", "ابتدا VPN را متصل کن").toString())
-                    return@launch
-                }
-                val (pCode, pBody) = VpnState.mihomoApi("GET", "/proxies", null, 4000)
-                if (pCode !in 200..299 || !pBody.startsWith("{")) {
-                    sendToWeb("test_done", JSONObject().put("ok", false).toString())
-                    return@launch
-                }
-                val proxiesMap = JSONObject(pBody).optJSONObject("proxies") ?: JSONObject()
-                val grp = proxiesMap.optJSONObject(groupName) ?: return@launch
-                val allArr = grp.optJSONArray("all") ?: JSONArray()
-                val names = mutableListOf<String>()
-                for (i in 0 until allArr.length()) {
-                    val n = allArr.optString(i)
-                    if (n.isNotBlank()) names.add(n)
-                }
-
-                val sem = Semaphore(6)
-                val results = names.map { name ->
-                    async {
-                        sem.withPermit {
-                            val enc = encodeSegment(name)
-                            val (code, body) = VpnState.mihomoApi(
-                                "GET",
-                                "/proxies/$enc/delay?timeout=4500&url=http://www.gstatic.com/generate_204",
-                                null,
-                                6000
-                            )
-                            val ms = if (code in 200..299 && body.startsWith("{")) {
-                                JSONObject(body).optInt("delay", 0)
-                            } else 0
-                            name to ms
-                        }
-                    }
-                }.awaitAll()
-
-                val resObj = JSONObject()
-                var bestName = ""
-                var bestMs = Int.MAX_VALUE
-                results.forEach { (name, ms) ->
-                    resObj.put(name, ms)
-                    val itemObj = proxiesMap.optJSONObject(name)
-                    val type = itemObj?.optString("type").orEmpty().lowercase(Locale.US)
-                    val isLeaf = type !in listOf("selector", "urltest", "fallback", "loadbalance", "relay")
-                    if (ms in 1 until bestMs && (isLeaf || bestName.isEmpty())) {
-                        bestMs = ms
-                        bestName = name
-                    }
-                }
-
-                if (pickBest && bestName.isNotBlank()) {
-                    val grpType = grp.optString("type").lowercase(Locale.US)
-                    if (grpType == "selector") {
-                        val enc = encodeSegment(groupName)
-                        val body = JSONObject().put("name", bestName).toString()
-                        VpnState.mihomoApi("PUT", "/proxies/$enc", body, 4000)
-                        sendToWeb("toast", JSONObject().put("msg", "⚡ بهترین نود سالم انتخاب شد: $bestName ($bestMs ms)").toString())
-                    } else {
-                        sendToWeb("toast", JSONObject().put("msg", "سریع‌ترین نود: $bestName ($bestMs ms)").toString())
-                    }
-                } else if (pickBest) {
-                    sendToWeb("toast", JSONObject().put("msg", "هیچ نود سالمی در این تست پاسخ نداد").toString())
-                }
-
-                sendToWeb("test_done", JSONObject().put("ok", true).put("delays", resObj).toString())
-                fetchProxies()
-            }
-        }
-
-        @JavascriptInterface
-        fun getInstalledApps() {
-            scope.launch {
-                val pm = packageManager
-                val excluded = prefs().getStringSet("excluded_apps", emptySet()) ?: emptySet()
-                val intent = Intent(Intent.ACTION_MAIN).apply {
-                    addCategory(Intent.CATEGORY_LAUNCHER)
-                }
-                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.queryIntentActivities(intent, 0)
-                }
-                val seen = linkedSetOf<String>()
-                val list = mutableListOf<JSONObject>()
-                resolved.forEach { ri ->
-                    val pkg = ri.activityInfo.packageName
-                    if (pkg != packageName && seen.add(pkg)) {
-                        val label = ri.loadLabel(pm).toString()
-                        list.add(
-                            JSONObject().apply {
-                                put("pkg", pkg)
-                                put("label", label)
-                                put("excluded", pkg in excluded)
-                            }
-                        )
-                    }
-                }
-                list.sortBy { it.optString("label").lowercase(Locale.US) }
-                val arr = JSONArray()
-                list.forEach { arr.put(it) }
-                sendToWeb("apps_list", JSONObject().put("apps", arr).toString())
-            }
-        }
-
-        @JavascriptInterface
-        fun saveExcludedApps(jsonArrayStr: String) {
-            val arr = JSONArray(jsonArrayStr)
-            val set = mutableSetOf<String>()
-            for (i in 0 until arr.length()) {
-                val p = arr.optString(i)
-                if (p.isNotBlank()) set.add(p)
-            }
-            prefs().edit().putStringSet("excluded_apps", set).apply()
-            sendToWeb("toast", JSONObject().put("msg", "✅ لیست Split Tunneling ذخیره شد (در اتصال بعدی اعمال می‌شود)").toString())
-        }
-
-        @JavascriptInterface
-        fun getSettings(): String {
-            return JSONObject().apply {
-                put("mtu", prefs().getInt("mtu", 1500))
-                put("dns1", prefs().getString("dns1", "1.1.1.1"))
-                put("dns2", prefs().getString("dns2", "8.8.8.8"))
-                put("proxy_only", prefs().getBoolean("proxy_only", false))
-            }.toString()
-        }
-
-        @JavascriptInterface
-        fun saveSettings(jsonStr: String) {
-            val obj = JSONObject(jsonStr)
-            prefs().edit()
-                .putInt("mtu", obj.optInt("mtu", 1500).coerceIn(1280, 9000))
-                .putString("dns1", obj.optString("dns1", "1.1.1.1").ifBlank { "1.1.1.1" })
-                .putString("dns2", obj.optString("dns2", "8.8.8.8").ifBlank { "8.8.8.8" })
-                .putBoolean("proxy_only", obj.optBoolean("proxy_only", false))
-                .apply()
-            sendToWeb("toast", JSONObject().put("msg", "✅ تنظیمات ذخیره شد").toString())
-        }
-
-        @JavascriptInterface
-        fun getLogs(): String {
-            val report = CrashLog.readReport(applicationContext)
-            return if (report.isNotBlank()) report else VpnState.getLogsText()
-        }
-
-        @JavascriptInterface
-        fun clearLogs() {
-            CrashLog.clearReport(applicationContext)
-            VpnState.clearLogs()
+    private fun showToast(message: String) {
+        if (message.isBlank()) return
+        mainScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message)
         }
     }
+
+    private fun bi(fa: String, en: String): String =
+        if (uiSettings.language == AppLanguage.FA) fa else en
 }
