@@ -39,9 +39,9 @@ jobs:
           JSON=$(curl -fsSL --retry 3 "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" || \
             curl -fsSL --retry 3 -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
 
-          ASSET_URL=$(echo "$JSON" | jq -r '.assets[] | select(.name | test("android-arm64-v8.*\\.gz$")) | .browser_download_url' | grep -v 'compatible' | head -n 1 || true)
+          ASSET_URL=$(echo "$JSON" \vert{} jq -r '.assets[] \vert{} select(.name \vert{} test("android-arm64-v8.*\\.gz$")) | .browser_download_url' | grep -v 'compatible' | head -n 1 || true)
           if [ -z "$ASSET_URL" ]; then
-            ASSET_URL=$(echo "$JSON" | jq -r '.assets[] | select(.name | test("android-arm64.*\\.gz$")) | .browser_download_url' | head -n 1 || true)
+            ASSET_URL=$(echo "$JSON" \vert{} jq -r '.assets[] \vert{} select(.name \vert{} test("android-arm64.*\\.gz$")) | .browser_download_url' | head -n 1 || true)
           fi
 
           if [ -z "$ASSET_URL" ]; then
@@ -83,93 +83,20 @@ jobs:
           rm -rf /tmp/hev /tmp/hev_build
           git clone --depth 1 --recursive https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
 
-          echo "--- Syncing TProxyService.java from hev-jni.c ---"
-          python3 - <<'PYEOF'
-          import pathlib, re, sys
+          echo "--- hev-jni.c native methods ---"
+          JNI_LINES=$(grep -nE "TProxy|JNINativeMethod|RegisterNatives|PKGNAME|CLSNAME" /tmp/hev/src/hev-jni.c || true)
+          echo "$JNI_LINES"
 
-          jni_path = pathlib.Path("/tmp/hev/src/hev-jni.c")
-          src = jni_path.read_text(encoding="utf-8", errors="ignore")
-          for i, line in enumerate(src.splitlines(), 1):
-              if any(k in line for k in ("TProxy", "native_methods", "RegisterNatives", "PKGNAME", "CLSNAME")):
-                  print(f"{i}: {line}")
-
-          m_block = re.search(r'JNINativeMethod\s+\w+\s*\[\s*\]\s*=\s*\{(.*?)\};', src, re.S)
-          search_text = m_block.group(1) if m_block else src
-          entries = re.findall(r'\{\s*"([A-Za-z0-9_]+)"\s*,\s*"(\([^)]*\)[A-Za-z0-9_\[/;]+)"\s*,', search_text)
-          if not entries:
-              print("ERROR: No JNINativeMethod entries found in hev-jni.c!", file=sys.stderr)
-              sys.exit(1)
-
-          def parse_type(sig, idx):
-              dims = 0
-              while sig[idx] == '[':
-                  dims += 1
-                  idx += 1
-              c = sig[idx]
-              idx += 1
-              mapping = {
-                  'V': 'void',
-                  'Z': 'boolean',
-                  'B': 'byte',
-                  'C': 'char',
-                  'S': 'short',
-                  'I': 'int',
-                  'J': 'long',
-                  'F': 'float',
-                  'D': 'double',
-              }
-              if c in mapping:
-                  base = mapping[c]
-              elif c == 'L':
-                  end = sig.index(';', idx)
-                  base = sig[idx:end].replace('/', '.')
-                  idx = end + 1
-              else:
-                  raise ValueError(f"Unsupported JNI type '{c}' in {sig}")
-              return base + ('[]' * dims), idx
-
-          def parse_sig(sig):
-              if not sig.startswith('('):
-                  raise ValueError(f"Invalid JNI signature: {sig}")
-              idx = 1
-              params = []
-              while sig[idx] != ')':
-                  t, idx = parse_type(sig, idx)
-                  params.append(t)
-              idx += 1
-              ret, idx = parse_type(sig, idx)
-              if idx != len(sig):
-                  raise ValueError(f"Trailing characters in JNI signature: {sig}")
-              return ret, params
-
-          lines = [
-              "package hev.htproxy;",
-              "",
-              "public class TProxyService {",
-              "    static {",
-              '        System.loadLibrary("hev-socks5-tunnel");',
-              "    }",
-              "",
-          ]
-          seen = set()
-          for name, sig in entries:
-              if name in seen:
-                  print(f"WARNING: duplicate native method '{name}' ({sig}) skipped", file=sys.stderr)
-                  continue
-              seen.add(name)
-              ret, params = parse_sig(sig)
-              param_str = ", ".join(f"{t} arg{k}" for k, t in enumerate(params))
-              lines.append(f"    public static native {ret} {name}({param_str});")
-          lines.append("}")
-          lines.append("")
-
-          out_path = pathlib.Path("app/src/main/java/hev/htproxy/TProxyService.java")
-          out_path.parent.mkdir(parents=True, exist_ok=True)
-          out_text = "\n".join(lines)
-          out_path.write_text(out_text, encoding="utf-8")
-          print("--- Generated TProxyService.java ---")
-          print(out_text)
-          PYEOF
+          {
+            echo "### hev-jni.c native methods"
+            echo '```c'
+            echo "$JNI_LINES"
+            echo '```'
+            echo "### TProxyService.java"
+            echo '```java'
+            cat app/src/main/java/hev/htproxy/TProxyService.java || echo "(missing)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
           mkdir -p /tmp/hev_build
           ln -s /tmp/hev /tmp/hev_build/jni
@@ -196,9 +123,21 @@ jobs:
           gradle assembleDebug --console=plain 2>&1 | tee build.log
           RC=${PIPESTATUS[0]}
           if [ "$RC" -ne 0 ]; then
+            ERR_OUT=$(grep -nE -A 2 "^[[:space:]]*e:|error:|FAILURE:|What went wrong:|Execution failed for task" build.log | tail -n 80 || true)
             echo "========== EXACT ERRORS =========="
-            grep -nE -A 2 "^[[:space:]]*e:|FAILURE:|What went wrong:|Execution failed for task" build.log | tail -n 60 || true
+            echo "$ERR_OUT"
             echo "=================================="
+            {
+              echo "### EXACT ERRORS (exit $RC)"
+              echo '```text'
+              if [ -n "$ERR_OUT" ]; then
+                echo "$ERR_OUT"
+              else
+                tail -n 60 build.log
+              fi
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Build failed (exit $RC). Open the Summary tab to view exact error lines."
             exit "$RC"
           fi
 
