@@ -64,6 +64,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.installHandler(this)
+        VpnState.attachContext(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -217,6 +219,9 @@ class MainActivity : AppCompatActivity() {
         fun getVpnState(): String = VpnState.toJson().toString()
 
         @JavascriptInterface
+        fun hasCrashLog(): Boolean = CrashLog.hasCrash(applicationContext)
+
+        @JavascriptInterface
         fun getProfiles(): String {
             val out = JSONObject()
             out.put("active_id", prefs().getString("active_profile_id", ""))
@@ -288,7 +293,6 @@ class MainActivity : AppCompatActivity() {
                     saveProfilesArray(newArr)
                     prefs().edit().putString("active_profile_id", id).apply()
 
-                    // اگر VPN متصل است و همین پروفایل فعال آپدیت شده، کانفیگ را داغ جایگزین کن
                     if (VpnState.isConnected) {
                         val cfgFile = File(File(filesDir, "mihomo"), "config.yaml")
                         val patched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret)
@@ -346,7 +350,12 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             val pname = profile.optString("name", "Ali VPN")
+            val proxyOnly = prefs().getBoolean("proxy_only", false)
             runOnUiThread {
+                if (proxyOnly) {
+                    launchVpnService(activeId, pname)
+                    return@runOnUiThread
+                }
                 val prepIntent = VpnService.prepare(this@MainActivity)
                 if (prepIntent != null) {
                     pendingProfileId = activeId
@@ -541,9 +550,10 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getSettings(): String {
             return JSONObject().apply {
-                put("mtu", prefs().getInt("mtu", 8500))
+                put("mtu", prefs().getInt("mtu", 1500))
                 put("dns1", prefs().getString("dns1", "1.1.1.1"))
                 put("dns2", prefs().getString("dns2", "8.8.8.8"))
+                put("proxy_only", prefs().getBoolean("proxy_only", false))
             }.toString()
         }
 
@@ -551,14 +561,24 @@ class MainActivity : AppCompatActivity() {
         fun saveSettings(jsonStr: String) {
             val obj = JSONObject(jsonStr)
             prefs().edit()
-                .putInt("mtu", obj.optInt("mtu", 8500).coerceIn(1280, 9000))
+                .putInt("mtu", obj.optInt("mtu", 1500).coerceIn(1280, 9000))
                 .putString("dns1", obj.optString("dns1", "1.1.1.1").ifBlank { "1.1.1.1" })
                 .putString("dns2", obj.optString("dns2", "8.8.8.8").ifBlank { "8.8.8.8" })
+                .putBoolean("proxy_only", obj.optBoolean("proxy_only", false))
                 .apply()
             sendToWeb("toast", JSONObject().put("msg", "✅ تنظیمات ذخیره شد").toString())
         }
 
         @JavascriptInterface
-        fun getLogs(): String = VpnState.getLogsText()
+        fun getLogs(): String {
+            val report = CrashLog.readReport(applicationContext)
+            return if (report.isNotBlank()) report else VpnState.getLogsText()
+        }
+
+        @JavascriptInterface
+        fun clearLogs() {
+            CrashLog.clearReport(applicationContext)
+            VpnState.clearLogs()
+        }
     }
 }
