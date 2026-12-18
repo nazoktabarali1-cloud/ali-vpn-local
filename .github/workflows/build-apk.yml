@@ -29,12 +29,16 @@ jobs:
 
       - name: Prepare Mihomo Core (arm64-v8a)
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
 
           echo "Fetching latest MetaCubeX/mihomo release metadata..."
-          JSON=$(curl -fsSL "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+          JSON=$(curl -fsSL --retry 3 "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" || \
+            curl -fsSL --retry 3 -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+
           ASSET_URL=$(echo "$JSON" | jq -r '.assets[] | select(.name | test("android-arm64-v8.*\\.gz$")) | .browser_download_url' | grep -v 'compatible' | head -n 1 || true)
           if [ -z "$ASSET_URL" ]; then
             ASSET_URL=$(echo "$JSON" | jq -r '.assets[] | select(.name | test("android-arm64.*\\.gz$")) | .browser_download_url' | head -n 1 || true)
@@ -47,15 +51,14 @@ jobs:
           fi
 
           echo "Downloading: $ASSET_URL"
-          curl -fL "$ASSET_URL" -o /tmp/mihomo.gz
+          curl -fL --retry 3 "$ASSET_URL" -o /tmp/mihomo.gz
           gunzip -f /tmp/mihomo.gz
           mv /tmp/mihomo app/src/main/jniLibs/arm64-v8a/libmihomo.so
           chmod +x app/src/main/jniLibs/arm64-v8a/libmihomo.so
           ls -lh app/src/main/jniLibs/arm64-v8a/libmihomo.so
           file app/src/main/jniLibs/arm64-v8a/libmihomo.so || true
 
-          # دانلود اختیاری پایگاه داده GeoIP برای استارت سریع آفلاین
-          curl -fL "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
+          curl -fL --retry 3 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb" \
             -o app/src/main/assets/Country.mmdb || echo "Optional Country.mmdb skipped"
 
       - name: Build hev-socks5-tunnel (arm64-v8a)
@@ -77,9 +80,96 @@ jobs:
           fi
           echo "Using NDK: $NDK_PATH"
 
+          rm -rf /tmp/hev /tmp/hev_build
           git clone --depth 1 --recursive https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev
-          echo "--- JNI info ---"
-          grep -nE "PKGNAME|CLSNAME|TProxy" /tmp/hev/src/hev-jni.c || true
+
+          echo "--- Syncing TProxyService.java from hev-jni.c ---"
+          python3 - <<'PYEOF'
+          import pathlib, re, sys
+
+          jni_path = pathlib.Path("/tmp/hev/src/hev-jni.c")
+          src = jni_path.read_text(encoding="utf-8", errors="ignore")
+          for i, line in enumerate(src.splitlines(), 1):
+              if any(k in line for k in ("TProxy", "native_methods", "RegisterNatives", "PKGNAME", "CLSNAME")):
+                  print(f"{i}: {line}")
+
+          m_block = re.search(r'JNINativeMethod\s+\w+\s*\[\s*\]\s*=\s*\{(.*?)\};', src, re.S)
+          search_text = m_block.group(1) if m_block else src
+          entries = re.findall(r'\{\s*"([A-Za-z0-9_]+)"\s*,\s*"(\([^)]*\)[A-Za-z0-9_\[/;]+)"\s*,', search_text)
+          if not entries:
+              print("ERROR: No JNINativeMethod entries found in hev-jni.c!", file=sys.stderr)
+              sys.exit(1)
+
+          def parse_type(sig, idx):
+              dims = 0
+              while sig[idx] == '[':
+                  dims += 1
+                  idx += 1
+              c = sig[idx]
+              idx += 1
+              mapping = {
+                  'V': 'void',
+                  'Z': 'boolean',
+                  'B': 'byte',
+                  'C': 'char',
+                  'S': 'short',
+                  'I': 'int',
+                  'J': 'long',
+                  'F': 'float',
+                  'D': 'double',
+              }
+              if c in mapping:
+                  base = mapping[c]
+              elif c == 'L':
+                  end = sig.index(';', idx)
+                  base = sig[idx:end].replace('/', '.')
+                  idx = end + 1
+              else:
+                  raise ValueError(f"Unsupported JNI type '{c}' in {sig}")
+              return base + ('[]' * dims), idx
+
+          def parse_sig(sig):
+              if not sig.startswith('('):
+                  raise ValueError(f"Invalid JNI signature: {sig}")
+              idx = 1
+              params = []
+              while sig[idx] != ')':
+                  t, idx = parse_type(sig, idx)
+                  params.append(t)
+              idx += 1
+              ret, idx = parse_type(sig, idx)
+              if idx != len(sig):
+                  raise ValueError(f"Trailing characters in JNI signature: {sig}")
+              return ret, params
+
+          lines = [
+              "package hev.htproxy;",
+              "",
+              "public class TProxyService {",
+              "    static {",
+              '        System.loadLibrary("hev-socks5-tunnel");',
+              "    }",
+              "",
+          ]
+          seen = set()
+          for name, sig in entries:
+              if name in seen:
+                  print(f"WARNING: duplicate native method '{name}' ({sig}) skipped", file=sys.stderr)
+                  continue
+              seen.add(name)
+              ret, params = parse_sig(sig)
+              param_str = ", ".join(f"{t} arg{k}" for k, t in enumerate(params))
+              lines.append(f"    public static native {ret} {name}({param_str});")
+          lines.append("}")
+          lines.append("")
+
+          out_path = pathlib.Path("app/src/main/java/hev/htproxy/TProxyService.java")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_text = "\n".join(lines)
+          out_path.write_text(out_text, encoding="utf-8")
+          print("--- Generated TProxyService.java ---")
+          print(out_text)
+          PYEOF
 
           mkdir -p /tmp/hev_build
           ln -s /tmp/hev /tmp/hev_build/jni
@@ -97,6 +187,7 @@ jobs:
           fi
           cp "$SO_PATH" app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
           ls -lh app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+          file app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so || true
 
       - name: Build Debug APK
         shell: bash
@@ -111,25 +202,68 @@ jobs:
             exit "$RC"
           fi
 
-      - name: Prepare arm64 APK
+      - name: Prepare & Verify arm64 APK
+        shell: bash
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "APK not found!"
+          set -euo pipefail
+          ls -lh app/build/outputs/apk/debug/
+
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" ! -name "*unsigned*" | head -n 1 || true)
+          fi
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Signed debug APK not found!"
             exit 1
           fi
+
           cp "$APK_PATH" AliVPN-arm64.apk
-          ls -lh AliVPN-arm64.apk
+
+          echo "--- Verify ZIP integrity ---"
+          unzip -t -q AliVPN-arm64.apk
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "--- Verify APK signature ---"
+          APKSIGNER=$(find "$SDK_ROOT/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs AliVPN-arm64.apk
+          else
+            echo "WARNING: apksigner not found in $SDK_ROOT/build-tools"
+          fi
+
+          AAPT2=$(find "$SDK_ROOT/build-tools" -name "aapt2" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2" ]; then
+            echo "--- APK Badging ---"
+            "$AAPT2" dump badging AliVPN-arm64.apk | grep -E "^(package:|sdkVersion:|targetSdkVersion:|native-code:)" || true
+          fi
+
+          APK_BYTES=$(stat -c%s AliVPN-arm64.apk)
+          APK_HUMAN=$(ls -lh AliVPN-arm64.apk | awk '{print $5}')
+          APK_SHA=$(sha256sum AliVPN-arm64.apk | awk '{print $1}')
+
+          echo "--- File size & SHA-256 ---"
+          echo "Size: $APK_HUMAN ($APK_BYTES bytes)"
+          echo "SHA-256: $APK_SHA"
+
+          echo "APK_BYTES=$APK_BYTES" >> "$GITHUB_ENV"
+          echo "APK_HUMAN=$APK_HUMAN" >> "$GITHUB_ENV"
+          echo "APK_SHA=$APK_SHA" >> "$GITHUB_ENV"
 
       - name: Publish APK to GitHub Releases
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="latest-apk"
+          NOTES=$(printf 'نسخه مستقیم arm64-v8a مبتنی بر هسته Mihomo و hev-socks5-tunnel (بدون نیاز به استخراج زیپ).\n- Build: #%s\n- File: AliVPN-arm64.apk\n- Size: %s (%s bytes)\n- SHA-256: %s\n' \
+            "${{ github.run_number }}" "$APK_HUMAN" "$APK_BYTES" "$APK_SHA")
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" AliVPN-arm64.apk --clobber
+            gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" AliVPN-arm64.apk \
               --title "Ali VPN Local (Latest APK)" \
-              --notes "نسخه مستقیم arm64-v8a مبتنی بر هسته Mihomo و hev-socks5-tunnel (بدون نیاز به استخراج زیپ)."
+              --notes "$NOTES"
           fi
