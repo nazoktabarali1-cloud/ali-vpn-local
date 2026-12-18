@@ -51,7 +51,6 @@
     }
     .power-btn.connected { border-color: var(--ok); background: var(--ok-soft); box-shadow: 0 0 36px rgba(16,185,129,0.28); }
     .power-btn.connecting { border-color: var(--warn); box-shadow: 0 0 28px rgba(245,158,11,0.22); }
-    .power-icon { font-size: 40px; }
 
     .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
     .stat-box { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 10px; text-align: center; }
@@ -67,6 +66,8 @@
     }
     .row { display: flex; gap: 8px; align-items: center; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .switch-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; font-size: 12px; cursor: pointer; }
+    .switch-row input { width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; }
 
     .btn {
       border: none; border-radius: 12px; padding: 10px 14px; font-family: inherit;
@@ -99,7 +100,7 @@
     .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
     .chip { white-space: nowrap; padding: 7px 12px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--card); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
     .chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
-    .log-box { background: rgba(0,0,0,0.45); border: 1px solid var(--border); border-radius: 12px; padding: 10px; font-family: monospace; font-size: 10px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; direction: ltr; text-align: left; }
+    .log-box { background: rgba(0,0,0,0.45); border: 1px solid var(--border); border-radius: 12px; padding: 10px; font-family: monospace; font-size: 10px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word; max-height: 280px; overflow-y: auto; direction: ltr; text-align: left; }
 
     nav {
       position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
@@ -130,10 +131,21 @@
   <main>
     <!-- تب ۱: اتصال -->
     <section id="p-home" class="page active">
+      <div id="crashAlert" class="card" style="display:none;border-color:var(--err);background:rgba(239,68,68,0.10)">
+        <div class="title" style="margin-bottom:6px">
+          <span style="color:var(--err)">گزارش کرش ثبت شده است</span>
+          <button class="btn btn-err btn-sm" onclick="goTab('settings')">مشاهده لاگ</button>
+        </div>
+        <div class="muted">متن گزارش آخرین خطا برای عیب‌یابی ذخیره شده است.</div>
+      </div>
+
       <div class="card hero">
         <div class="muted" id="activeProfLabel">پروفایلی انتخاب نشده</div>
         <button class="power-btn" id="powerBtn" onclick="toggleVpn()">
-          <span class="power-icon">⏻</span>
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M12 2v10"></path>
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+          </svg>
           <span id="powerLabel">اتصال</span>
         </button>
         <div id="errBanner" style="display:none;color:var(--err);font-size:12px;margin-bottom:8px"></div>
@@ -218,10 +230,14 @@
           </div>
         </div>
         <div style="margin-bottom:8px">
-          <div class="muted" style="margin-bottom:4px">MTU تونل</div>
-          <input type="number" id="setMtu" value="8500" />
+          <div class="muted" style="margin-bottom:4px">MTU تونل (پیشنهادی: 1500)</div>
+          <input type="number" id="setMtu" value="1500" />
         </div>
-        <button class="btn btn-full btn-sm" onclick="saveSettings()">💾 ذخیره تنظیمات</button>
+        <label class="switch-row">
+          <span>حالت تست هسته بدون TUN (برای عیب‌یابی کرش)</span>
+          <input type="checkbox" id="setProxyOnly" />
+        </label>
+        <button class="btn btn-full btn-sm" style="margin-top:6px" onclick="saveSettings()">💾 ذخیره تنظیمات</button>
       </div>
 
       <div class="card">
@@ -245,10 +261,11 @@
 
       <div class="card">
         <div class="title">
-          <span>📜 لاگ زنده هسته Mihomo</span>
+          <span>📜 لاگ و گزارش کرش</span>
           <div class="row">
             <button class="btn btn-ghost btn-sm" onclick="refreshLogs()">🔄</button>
             <button class="btn btn-ghost btn-sm" onclick="copyLogs()">📋 کپی</button>
+            <button class="btn btn-err btn-sm" onclick="clearAllLogs()">🗑</button>
           </div>
         </div>
         <div class="log-box" id="logBox">هنوز لاگی ثبت نشده است.</div>
@@ -259,7 +276,7 @@
   <div id="toast"></div>
 
   <nav>
-    <button class="nav-btn active" onclick="goTab('home', this)"><span>⏻</span><span>اتصال</span></button>
+    <button class="nav-btn active" onclick="goTab('home', this)"><span>🛡️</span><span>اتصال</span></button>
     <button class="nav-btn" onclick="goTab('proxies', this)"><span>🌐</span><span>سرورها</span></button>
     <button class="nav-btn" onclick="goTab('profiles', this)"><span>📄</span><span>اشتراک</span></button>
     <button class="nav-btn" onclick="goTab('settings', this)"><span>⚙️</span><span>تنظیمات</span></button>
@@ -327,7 +344,7 @@
       const err = document.getElementById("errBanner");
 
       if (s.connected) {
-        dot.className = "dot ok"; hStat.textContent = "متصل";
+        dot.className = "dot ok"; hStat.textContent = s.status_text || "متصل";
         pBtn.className = "power-btn connected"; pLbl.textContent = "قطع اتصال";
       } else if (s.connecting) {
         dot.className = "dot wait"; hStat.textContent = "در حال اتصال";
@@ -458,7 +475,6 @@
         selectedGroup = groupNames.includes("PROXY") ? "PROXY" : (groupNames[0] || "");
       }
 
-      // نمایش سریع‌ترین گزینه‌ها در صفحه اصلی
       const mainSel = proxiesMap["PROXY"] || (selectedGroup ? proxiesMap[selectedGroup] : null);
       if (mainSel && Array.isArray(mainSel.all) && vpnState.connected) {
         document.getElementById("quickGroupCard").style.display = "block";
@@ -543,12 +559,14 @@
       if (s.dns1) document.getElementById("setDns1").value = s.dns1;
       if (s.dns2) document.getElementById("setDns2").value = s.dns2;
       if (s.mtu) document.getElementById("setMtu").value = s.mtu;
+      document.getElementById("setProxyOnly").checked = Boolean(s.proxy_only);
     }
     function saveSettings() {
       Android.saveSettings(JSON.stringify({
         dns1: document.getElementById("setDns1").value.trim(),
         dns2: document.getElementById("setDns2").value.trim(),
-        mtu: Number(document.getElementById("setMtu").value || 8500)
+        mtu: Number(document.getElementById("setMtu").value || 1500),
+        proxy_only: document.getElementById("setProxyOnly").checked
       }));
     }
 
@@ -581,6 +599,12 @@
     function refreshLogs() {
       const txt = Android.getLogs();
       document.getElementById("logBox").textContent = txt || "هنوز لاگی ثبت نشده است.";
+      document.getElementById("crashAlert").style.display = Android.hasCrashLog() ? "block" : "none";
+    }
+    function clearAllLogs() {
+      Android.clearLogs();
+      refreshLogs();
+      toast("گزارش‌ها پاک شدند");
     }
     function copyLogs() {
       Android.copyText(document.getElementById("logBox").textContent);
@@ -627,6 +651,7 @@
     loadProfiles();
     startTimer();
     try { renderState(JSON.parse(Android.getVpnState())); } catch (_) {}
+    try { document.getElementById("crashAlert").style.display = Android.hasCrashLog() ? "block" : "none"; } catch (_) {}
   </script>
 </body>
 </html>
