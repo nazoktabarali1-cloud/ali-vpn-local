@@ -100,7 +100,9 @@ fun AliVpnApp(
     initialTab: AliVpnTab = AliVpnTab.DASHBOARD,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onResetUiSettings: () -> Unit = {},
-    onCoreSettingsChanged: (VpnCoreSettings) -> Unit = {}
+    onCoreSettingsChanged: (VpnCoreSettings) -> Unit = {},
+    onOpenCloudSync: () -> Unit = {},
+    onOpenLogs: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -157,6 +159,14 @@ fun AliVpnApp(
                         if (currentTab != AliVpnTab.DASHBOARD) {
                             currentTabName = AliVpnTab.DASHBOARD.name
                         }
+                    },
+                    onOpenLogs = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenLogs()
+                    },
+                    onOpenCloudSync = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenCloudSync()
                     },
                     onCycleTheme = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -288,6 +298,8 @@ private fun AliVpnTopHeader(
     themeMode: ThemeMode,
     isRtl: Boolean,
     onStatusClick: () -> Unit,
+    onOpenLogs: () -> Unit,
+    onOpenCloudSync: () -> Unit,
     onCycleTheme: () -> Unit
 ) {
     val statusColor by animateColorAsState(
@@ -374,11 +386,11 @@ private fun AliVpnTopHeader(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -389,9 +401,9 @@ private fun AliVpnTopHeader(
                             .clickable(onClick = onStatusClick)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -409,25 +421,26 @@ private fun AliVpnTopHeader(
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onCycleTheme)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            ThemeCycleGlyph(
-                                themeMode = themeMode,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
+                    TopHeaderIconButton(onClick = onOpenLogs) {
+                        TopBarLogsGlyph(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    TopHeaderIconButton(onClick = onOpenCloudSync) {
+                        TopBarCloudGlyph(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+
+                    TopHeaderIconButton(onClick = onCycleTheme) {
+                        ThemeCycleGlyph(
+                            themeMode = themeMode,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
                 }
             }
@@ -438,6 +451,29 @@ private fun AliVpnTopHeader(
                     .height(1.dp)
                     .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
             )
+        }
+    }
+}
+
+@Composable
+private fun TopHeaderIconButton(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            content()
         }
     }
 }
@@ -614,6 +650,57 @@ private fun BrandShieldGlyph(color: Color, modifier: Modifier = Modifier) {
             lineTo(size.width * 0.68f, size.height * 0.38f)
         }
         drawPath(path = check, color = color, style = stroke)
+    }
+}
+
+@Composable
+private fun TopBarLogsGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val sw = size.minDimension * 0.12f
+        val ys = listOf(0.24f, 0.50f, 0.76f)
+        val ends = listOf(0.84f, 0.72f, 0.56f)
+        for (i in ys.indices) {
+            val y = size.height * ys[i]
+            drawLine(
+                color = color,
+                start = Offset(size.width * 0.16f, y),
+                end = Offset(size.width * ends[i], y),
+                strokeWidth = sw,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopBarCloudGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val stroke = Stroke(
+            width = size.minDimension * 0.105f,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+        val path = Path().apply {
+            moveTo(size.width * 0.28f, size.height * 0.72f)
+            lineTo(size.width * 0.74f, size.height * 0.72f)
+            cubicTo(
+                size.width * 0.90f, size.height * 0.72f,
+                size.width * 0.92f, size.height * 0.46f,
+                size.width * 0.74f, size.height * 0.44f
+            )
+            cubicTo(
+                size.width * 0.72f, size.height * 0.24f,
+                size.width * 0.44f, size.height * 0.18f,
+                size.width * 0.34f, size.height * 0.38f
+            )
+            cubicTo(
+                size.width * 0.14f, size.height * 0.36f,
+                size.width * 0.10f, size.height * 0.72f,
+                size.width * 0.28f, size.height * 0.72f
+            )
+            close()
+        }
+        drawPath(path = path, color = color, style = stroke)
     }
 }
 
