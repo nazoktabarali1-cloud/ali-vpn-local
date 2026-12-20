@@ -15,6 +15,12 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.ali.vpn.core.ConnectionStatsTracker
+import com.ali.vpn.core.DataQuotaGuard
+import com.ali.vpn.core.QuotaStatus
+import com.ali.vpn.core.RoutingRulesManager
+import com.ali.vpn.core.VpnConnectionWatchdog
+import com.ali.vpn.ui.VpnSettingsPrefs
 import hev.htproxy.TProxyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +46,7 @@ import java.util.Locale
 import java.util.UUID
 
 object CrashLog {
-    const val BUILD_TAG = "v1.1.0-diag"
+    const val BUILD_TAG = "v1.3.0-integrated"
     private val lock = Any()
 
     @Volatile
@@ -332,7 +338,7 @@ object VpnState {
         val clean = line.trim()
         if (clean.isEmpty()) return
         synchronized(logs) {
-            if (logs.size >= 140) logs.removeFirst()
+            if (logs.size >= 160) logs.removeFirst()
             logs.addLast(clean)
         }
         appCtx?.let { CrashLog.appendRunLog(it, clean) }
@@ -391,7 +397,12 @@ object VpnState {
         }
     }
 
-    fun buildPatchedConfig(rawYaml: String, secret: String): String {
+    fun buildPatchedConfig(
+        rawYaml: String,
+        secret: String,
+        allowLan: Boolean = false
+    ): String {
+        val bindAddress = if (allowLan) "0.0.0.0" else "127.0.0.1"
         val skipKeys = setOf(
             "port", "socks-port", "redir-port", "tproxy-port", "mixed-port",
             "allow-lan", "bind-address", "external-controller", "external-controller-tls",
@@ -399,8 +410,8 @@ object VpnState {
         )
         val out = StringBuilder()
         out.append("mixed-port: ").append(MIXED_PORT).append('\n')
-        out.append("allow-lan: false\n")
-        out.append("bind-address: 127.0.0.1\n")
+        out.append("allow-lan: ").append(allowLan).append('\n')
+        out.append("bind-address: ").append(bindAddress).append('\n')
         out.append("ipv6: false\n")
         out.append("log-level: info\n")
         out.append("external-controller: 127.0.0.1:").append(CONTROLLER_PORT).append('\n')
@@ -513,9 +524,17 @@ class VpnCoreService : VpnService() {
                 val secret = UUID.randomUUID().toString().replace("-", "").take(16)
                 VpnState.controllerSecret = secret
 
-                val patchedYaml = VpnState.buildPatchedConfig(rawFile.readText(Charsets.UTF_8), secret)
+                val coreSettings = VpnSettingsPrefs.load(this@VpnCoreService)
+                val basePatched = VpnState.buildPatchedConfig(
+                    rawYaml = rawFile.readText(Charsets.UTF_8),
+                    secret = secret,
+                    allowLan = coreSettings.allowLan
+                )
+                val withSettings = VpnSettingsPrefs.patchMihomoConfig(basePatched, coreSettings)
+                val finalYaml = RoutingRulesManager.injectIntoMihomoYaml(this@VpnCoreService, withSettings)
+
                 val cfgFile = File(workDir, "config.yaml")
-                cfgFile.writeText(patchedYaml, Charsets.UTF_8)
+                cfgFile.writeText(finalYaml, Charsets.UTF_8)
 
                 val mihomoBin = File(applicationInfo.nativeLibraryDir, "libmihomo.so")
                 VpnState.addLog("[Step 2] mihomoBin exists=${mihomoBin.exists()} size=${mihomoBin.length()}")
@@ -581,6 +600,7 @@ class VpnCoreService : VpnService() {
                     VpnState.emitState()
                     updateNotification("Ali VPN • تست بدون TUN", profileName.ifBlank { "فقط هسته Mihomo فعال است" })
                     startStatsLoop(profileName)
+                    startWatchdog()
                     return@launch
                 }
 
@@ -588,31 +608,18 @@ class VpnCoreService : VpnService() {
                 VpnState.emitState()
 
                 val mtu = prefs.getInt("mtu", 1500).coerceIn(1280, 9000)
-                val dns1 = prefs.getString("dns1", "1.1.1.1").orEmpty().ifBlank { "1.1.1.1" }
-                val dns2 = prefs.getString("dns2", "8.8.8.8").orEmpty().ifBlank { "8.8.8.8" }
-                val excluded = prefs.getStringSet("excluded_apps", emptySet()) ?: emptySet()
 
                 val builder = Builder()
                     .setSession("Ali VPN")
                     .setMtu(mtu)
                     .addAddress("172.19.0.1", 30)
                     .addRoute("0.0.0.0", 0)
-                    .addDnsServer(dns1)
-                    .addDnsServer(dns2)
 
-                try {
-                    builder.addDisallowedApplication(packageName)
-                } catch (_: Exception) {}
+                VpnSettingsPrefs.applyBuilderDns(this@VpnCoreService, builder, coreSettings)
+                val ipv6Active = VpnSettingsPrefs.applyIpv6RoutesIfEnabled(this@VpnCoreService, builder)
+                VpnSettingsPrefs.applySplitTunneling(this@VpnCoreService, builder, coreSettings)
 
-                excluded.forEach { pkg ->
-                    if (pkg.isNotBlank() && pkg != packageName) {
-                        try {
-                            builder.addDisallowedApplication(pkg)
-                        } catch (_: Exception) {}
-                    }
-                }
-
-                VpnState.addLog("[Step 4] Calling builder.establish() mtu=$mtu")
+                VpnState.addLog("[Step 4] Calling builder.establish() mtu=$mtu ipv6=$ipv6Active split=${coreSettings.splitTunnelMode}")
                 val pfd = builder.establish()
                     ?: throw IOException("اجازه ایجاد اینترفیس تونل VPN توسط سیستم رد شد.")
                 tunInterface = pfd
@@ -627,13 +634,14 @@ class VpnCoreService : VpnService() {
 
                 val hevLog = File(workDir, "hev.log")
                 val hevCfg = File(workDir, "hev-socks5-tunnel.yaml")
+                val ipv6Line = if (ipv6Active) "\n                      ipv6: fc00::1" else ""
                 hevCfg.writeText(
                     """
                     tunnel:
                       name: tun0
                       mtu: $mtu
                       multi-queue: false
-                      ipv4: 172.19.0.1
+                      ipv4: 172.19.0.1$ipv6Line
                     socks5:
                       port: ${VpnState.MIXED_PORT}
                       address: 127.0.0.1
@@ -680,6 +688,7 @@ class VpnCoreService : VpnService() {
 
                 updateNotification("Ali VPN • متصل", profileName.ifBlank { "تونل فعال است" })
                 startStatsLoop(profileName)
+                startWatchdog()
             } catch (t: Throwable) {
                 val msg = (t.message ?: t.javaClass.simpleName).take(260)
                 VpnState.addLog("[ERR] ${t.javaClass.simpleName}: $msg")
@@ -689,12 +698,22 @@ class VpnCoreService : VpnService() {
         }
     }
 
+    private fun startWatchdog() {
+        VpnConnectionWatchdog.start(scope) {
+            VpnState.addLog("[Watchdog] Core unresponsive -> stopping VPN cleanly")
+            stopVpnInternal(errorMsg = "اتصال به هسته Mihomo قطع شد.")
+            stopSelf()
+        }
+    }
+
     private fun startStatsLoop(profileName: String) {
         statsJob?.cancel()
         statsJob = scope.launch {
             var prevDown = 0L
             var prevUp = 0L
             var prevTime = System.currentTimeMillis()
+            var quotaWarned = false
+
             while (isActive && VpnState.isConnected) {
                 val (code, body) = VpnState.mihomoApi("GET", "/connections", null, 2000)
                 if (code in 200..299 && body.startsWith("{")) {
@@ -704,16 +723,39 @@ class VpnCoreService : VpnService() {
                         val curUp = obj.optLong("uploadTotal", prevUp)
                         val now = System.currentTimeMillis()
                         val dtSec = ((now - prevTime).coerceAtLeast(100L)) / 1000.0
+                        val deltaDown = (curDown - prevDown).coerceAtLeast(0L)
+                        val deltaUp = (curUp - prevUp).coerceAtLeast(0L)
+
                         if (prevDown > 0 || prevUp > 0) {
-                            VpnState.downSpeedBps = ((curDown - prevDown).coerceAtLeast(0L) / dtSec).toLong()
-                            VpnState.upSpeedBps = ((curUp - prevUp).coerceAtLeast(0L) / dtSec).toLong()
+                            VpnState.downSpeedBps = (deltaDown / dtSec).toLong()
+                            VpnState.upSpeedBps = (deltaUp / dtSec).toLong()
+                            ConnectionStatsTracker.addSessionDelta(
+                                this@VpnCoreService,
+                                deltaDown = deltaDown,
+                                deltaUp = deltaUp
+                            )
                         }
+
                         VpnState.downTotalBytes = curDown
                         VpnState.upTotalBytes = curUp
                         prevDown = curDown
                         prevUp = curUp
                         prevTime = now
                         VpnState.emitState()
+
+                        val quotaCfg = DataQuotaGuard.load(this@VpnCoreService)
+                        if (quotaCfg.enabled) {
+                            val quota = DataQuotaGuard.evaluateToday(this@VpnCoreService)
+                            if (quota.status == QuotaStatus.EXCEEDED && quotaCfg.autoDisconnectOnLimit) {
+                                VpnState.addLog("[Quota] Daily limit exceeded (${quota.percent}%) -> disconnecting")
+                                stopVpnInternal(errorMsg = "سقف مصرف روزانه تکمیل شد.")
+                                stopSelf()
+                                return@launch
+                            } else if (quota.status == QuotaStatus.WARNING_95 && !quotaWarned) {
+                                quotaWarned = true
+                                VpnState.addLog("[Quota] Warning: ${quota.percent}% of daily limit used")
+                            }
+                        }
 
                         val notifText = "↓ ${formatBytes(VpnState.downSpeedBps)}/s  •  ↑ ${formatBytes(VpnState.upSpeedBps)}/s"
                         updateNotification("Ali VPN • ${profileName.ifBlank { "متصل" }}", notifText)
@@ -725,6 +767,7 @@ class VpnCoreService : VpnService() {
     }
 
     private fun stopVpnInternal(errorMsg: String) {
+        VpnConnectionWatchdog.stop()
         statsJob?.cancel()
         statsJob = null
         startJob?.cancel()
