@@ -13,20 +13,32 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.ali.vpn.core.AppShortcutHelper
+import com.ali.vpn.core.ClipboardConfigDetector
+import com.ali.vpn.core.DetectedConfigType
+import com.ali.vpn.core.ProxyUriParser
+import com.ali.vpn.core.RoutingRulesManager
+import com.ali.vpn.core.SubscriptionAutoUpdater
+import com.ali.vpn.core.VpnLatencyHistory
+import com.ali.vpn.sync.CloudSyncConfig
+import com.ali.vpn.sync.CloudSyncManager
+import com.ali.vpn.sync.CloudSyncPrefs
 import com.ali.vpn.ui.AccentPalette
 import com.ali.vpn.ui.AccentSwatchUi
 import com.ali.vpn.ui.AliVpnApp
 import com.ali.vpn.ui.AliVpnTheme
 import com.ali.vpn.ui.AppLanguage
+import com.ali.vpn.ui.CloudSyncDialog
 import com.ali.vpn.ui.DashboardUiState
 import com.ali.vpn.ui.IpInfoFetcher
+import com.ali.vpn.ui.LogsDialog
 import com.ali.vpn.ui.ServerItemUi
 import com.ali.vpn.ui.ServersUiState
 import com.ali.vpn.ui.SplitTunnelMode
@@ -72,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingProfileId: String? = null
     private var pendingProfileName: String? = null
     private var lastKnownConnected = false
+    private var lastOfferedClipboardHash: Int = 0
 
     private val snackbarHostState = SnackbarHostState()
 
@@ -80,6 +93,14 @@ class MainActivity : AppCompatActivity() {
     private var dashboardState by mutableStateOf(DashboardUiState())
     private var serversState by mutableStateOf(ServersUiState())
     private var subscriptionsState by mutableStateOf(SubscriptionsUiState())
+
+    // وضعیت‌های Cloud Sync و Logs
+    private var showCloudSyncDialog by mutableStateOf(false)
+    private var showLogsDialog by mutableStateOf(false)
+    private var cloudSyncConfig by mutableStateOf(CloudSyncConfig())
+    private var isCloudSyncing by mutableStateOf(false)
+    private var cloudSyncMessage by mutableStateOf<String?>(null)
+    private var cloudSyncIsError by mutableStateOf(false)
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -117,6 +138,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         uiSettings = UiPrefs.load(this)
+        cloudSyncConfig = CloudSyncPrefs.load(this)
+        AppShortcutHelper.registerDefaultShortcuts(this, uiSettings.language == AppLanguage.FA)
         syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this))
         refreshSubscriptionsUi()
         syncVpnStateFromCore(appendChartSample = false)
@@ -130,6 +153,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         startDurationTicker()
+        SubscriptionAutoUpdater.start(this, mainScope) { id, name, url ->
+            mainScope.launch {
+                fetchSubscriptionUrl(
+                    customName = name,
+                    urlStr = url,
+                    existingId = id,
+                    autoUpdate = true
+                )
+            }
+        }
+
+        handleShortcutIntent(intent)
 
         val appVersion = readAppVersionName()
         val accentSwatches = buildAccentSwatches()
@@ -156,16 +191,23 @@ class MainActivity : AppCompatActivity() {
                         val updated = uiSettings.copy(themeMode = mode)
                         uiSettings = updated
                         UiPrefs.save(this@MainActivity, updated)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
                     },
                     onAccentChange = { key ->
                         val updated = uiSettings.copy(accent = AccentPalette.fromId(key))
                         uiSettings = updated
                         UiPrefs.save(this@MainActivity, updated)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
                     },
                     onLanguageChange = { code ->
                         val updated = uiSettings.copy(language = AppLanguage.fromCode(code))
                         uiSettings = updated
                         UiPrefs.save(this@MainActivity, updated)
+                        AppShortcutHelper.registerDefaultShortcuts(
+                            this@MainActivity,
+                            updated.language == AppLanguage.FA
+                        )
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
                     },
                     onToggleConnection = { toggleVpnConnection() },
                     onRefreshIp = { refreshPublicIp(useProxy = VpnState.isConnected) },
@@ -205,14 +247,53 @@ class MainActivity : AppCompatActivity() {
                         val defaults = UiSettings()
                         uiSettings = defaults
                         UiPrefs.save(this@MainActivity, defaults)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
                         showToast(bi("تنظیمات به حالت پیش‌فرض بازگشت.", "Settings reset to defaults."))
                     },
                     onCoreSettingsChanged = { core ->
                         syncLegacyPrefsFromCoreSettings(core)
+                        CloudSyncPrefs.markCoreSettingsUpdated(this@MainActivity)
+                    },
+                    onOpenCloudSync = {
+                        cloudSyncConfig = CloudSyncPrefs.load(this@MainActivity)
+                        cloudSyncMessage = null
+                        cloudSyncIsError = false
+                        showCloudSyncDialog = true
+                    },
+                    onOpenLogs = {
+                        showLogsDialog = true
                     }
                 )
+
+                if (showCloudSyncDialog) {
+                    CloudSyncDialog(
+                        initialConfig = cloudSyncConfig,
+                        isSyncing = isCloudSyncing,
+                        statusMessage = cloudSyncMessage,
+                        isError = cloudSyncIsError,
+                        onDismiss = { showCloudSyncDialog = false },
+                        onSaveConfig = { cfg ->
+                            CloudSyncPrefs.save(this@MainActivity, cfg)
+                            cloudSyncConfig = cfg
+                            cloudSyncIsError = false
+                            cloudSyncMessage = bi("تنظیمات همگام‌سازی ذخیره شد.", "Sync config saved.")
+                        },
+                        onPush = { cfg -> performCloudPush(cfg) },
+                        onPull = { cfg -> performCloudPull(cfg) }
+                    )
+                }
+
+                if (showLogsDialog) {
+                    LogsDialog(onDismiss = { showLogsDialog = false })
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
     }
 
     override fun onResume() {
@@ -221,15 +302,134 @@ class MainActivity : AppCompatActivity() {
         if (VpnState.isConnected && serversState.servers.isEmpty()) {
             fetchProxiesFromCore()
         }
+        checkClipboardForConfig()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         VpnState.uiListener = null
+        SubscriptionAutoUpdater.stop()
         timerJob?.cancel()
         ipJob?.cancel()
         batchPingJob?.cancel()
         mainScope.cancel()
+    }
+
+    // -------------------------------------------------------------------------
+    // میانبرهای آیکون و تشخیص هوشمند کلیپ‌بورد
+    // -------------------------------------------------------------------------
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        when (intent?.action) {
+            AppShortcutHelper.ACTION_QUICK_CONNECT -> {
+                if (!VpnState.isConnected && !VpnState.isConnecting) {
+                    toggleVpnConnection()
+                }
+            }
+            AppShortcutHelper.ACTION_QUICK_DISCONNECT -> {
+                if (VpnState.isConnected || VpnState.isConnecting) {
+                    toggleVpnConnection()
+                }
+            }
+        }
+    }
+
+    private fun checkClipboardForConfig() {
+        val detected = ClipboardConfigDetector.inspectClipboard(this)
+        if (detected.type == DetectedConfigType.NONE) return
+        val hash = detected.content.hashCode()
+        if (hash == lastOfferedClipboardHash) return
+        lastOfferedClipboardHash = hash
+
+        mainScope.launch {
+            val label = when (detected.type) {
+                DetectedConfigType.SUBSCRIPTION_URL -> bi(
+                    "لینک اشتراک در کلیپ‌بورد پیدا شد.",
+                    "Subscription URL detected in clipboard."
+                )
+                DetectedConfigType.PROXY_URI -> bi(
+                    "کانفیگ (${detected.suggestedName}) در کلیپ‌بورد پیدا شد.",
+                    "Proxy config (${detected.suggestedName}) detected."
+                )
+                DetectedConfigType.CLASH_YAML -> bi(
+                    "فایل Clash YAML در کلیپ‌بورد پیدا شد.",
+                    "Clash YAML detected in clipboard."
+                )
+                DetectedConfigType.NONE -> return@launch
+            }
+
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = label,
+                actionLabel = bi("افزودن", "Import")
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                when (detected.type) {
+                    DetectedConfigType.SUBSCRIPTION_URL -> fetchSubscriptionUrl(
+                        customName = detected.suggestedName,
+                        urlStr = detected.content,
+                        existingId = "",
+                        autoUpdate = true
+                    )
+                    DetectedConfigType.PROXY_URI,
+                    DetectedConfigType.CLASH_YAML -> importDirectConfig(
+                        name = detected.suggestedName,
+                        rawConfig = detected.content
+                    )
+                    DetectedConfigType.NONE -> Unit
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // همگام‌سازی ابری (Cloud Sync)
+    // -------------------------------------------------------------------------
+
+    private fun performCloudPush(cfg: CloudSyncConfig) {
+        if (isCloudSyncing) return
+        mainScope.launch {
+            isCloudSyncing = true
+            cloudSyncMessage = null
+            cloudSyncIsError = false
+
+            val res = CloudSyncManager.push(
+                context = this@MainActivity,
+                config = cfg,
+                isRtl = uiSettings.language == AppLanguage.FA
+            )
+            cloudSyncConfig = CloudSyncPrefs.load(this@MainActivity)
+            cloudSyncMessage = res.message
+            cloudSyncIsError = !res.ok
+            isCloudSyncing = false
+        }
+    }
+
+    private fun performCloudPull(cfg: CloudSyncConfig) {
+        if (isCloudSyncing) return
+        mainScope.launch {
+            isCloudSyncing = true
+            cloudSyncMessage = null
+            cloudSyncIsError = false
+
+            val res = CloudSyncManager.pull(
+                context = this@MainActivity,
+                config = cfg,
+                isRtl = uiSettings.language == AppLanguage.FA
+            )
+            cloudSyncConfig = CloudSyncPrefs.load(this@MainActivity)
+            if (res.ok) {
+                uiSettings = UiPrefs.load(this@MainActivity)
+                syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this@MainActivity))
+                refreshSubscriptionsUi()
+                if (!VpnState.isConnected) {
+                    loadOfflineServerPreview()
+                }
+            }
+            cloudSyncMessage = res.message
+            cloudSyncIsError = !res.ok
+            isCloudSyncing = false
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -369,7 +569,6 @@ class MainActivity : AppCompatActivity() {
             showToast(err)
         }
 
-        // هنگام برقراری اتصال جدید، لیست سرورها و IP عمومی به‌صورت خودکار گرفته می‌شود
         if (connected && !lastKnownConnected) {
             fetchProxiesFromCore()
             refreshPublicIp(useProxy = true)
@@ -540,7 +739,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // اگر لیست سرورها هنوز لود نشده بود، گروه اول را تست می‌کنیم
         mainScope.launch {
             dashboardState = dashboardState.copy(isTestingPing = true)
             fetchProxiesFromCore()
@@ -549,6 +747,7 @@ class MainActivity : AppCompatActivity() {
             if (candidate != null) {
                 val ms = withContext(Dispatchers.IO) { queryNodeDelay(candidate.name) }
                 val finalMs = if (ms > 0) ms else -1
+                VpnLatencyHistory.record(candidate.name, finalMs)
                 dashboardState = dashboardState.copy(isTestingPing = false, activePingMs = finalMs)
                 updateServerPingInList(candidate.id, finalMs, testing = false)
             } else {
@@ -573,6 +772,7 @@ class MainActivity : AppCompatActivity() {
                 queryNodeDelay(server.name)
             }
             val normalized = if (delayMs > 0) delayMs else -1
+            VpnLatencyHistory.record(server.name, normalized)
 
             updateServerPingInList(server.id, normalized, testing = false)
             if (isActiveNode) {
@@ -610,6 +810,7 @@ class MainActivity : AppCompatActivity() {
                         sem.withPermit {
                             val raw = queryNodeDelay(nodeName)
                             val normalized = if (raw > 0) raw else -1
+                            VpnLatencyHistory.record(nodeName, normalized)
                             val done = testedCounter.incrementAndGet()
                             withContext(Dispatchers.Main.immediate) {
                                 serversState = serversState.copy(
@@ -685,7 +886,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // مدیریت اشتراک‌ها و کانفیگ مستقیم
+    // مدیریت اشتراک‌ها و کانفیگ مستقیم (همراه با ProxyUriParser)
     // -------------------------------------------------------------------------
 
     private fun refreshSubscriptionsUi(statusMessage: String? = null) {
@@ -737,6 +938,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectSubscription(sub: SubscriptionItemUi) {
         prefs().edit().putString("active_profile_id", sub.id).apply()
+        CloudSyncPrefs.markActiveProfileUpdated(this)
         subscriptionsState = subscriptionsState.copy(activeSubscriptionId = sub.id)
 
         if (VpnState.isConnected) {
@@ -876,8 +1078,8 @@ class MainActivity : AppCompatActivity() {
                     if (nodeCount == 0 && !yaml.contains("proxies:", ignoreCase = true)) {
                         throw IllegalArgumentException(
                             bi(
-                                "فرمت کانفیگ معتبر نیست (Clash YAML یا لینک اشتراک پشتیبانی می‌شود).",
-                                "Invalid config format (provide Clash YAML with proxies: section)."
+                                "فرمت کانفیگ معتبر نیست (Clash YAML یا لینک VLESS/VMess/Trojan/SS پشتیبانی می‌شود).",
+                                "Invalid config format (provide Clash YAML or VLESS/VMess/Trojan/SS URI)."
                             )
                         )
                     }
@@ -900,6 +1102,7 @@ class MainActivity : AppCompatActivity() {
                     arr.put(entry)
                     saveProfilesArray(arr)
                     prefs().edit().putString("active_profile_id", id).apply()
+                    CloudSyncPrefs.markActiveProfileUpdated(this@MainActivity)
                     entry
                 }
             }
@@ -924,19 +1127,21 @@ class MainActivity : AppCompatActivity() {
     private fun editSubscription(id: String, newName: String, newUrl: String, autoUpdate: Boolean) {
         val arr = loadProfilesArray()
         val newArr = JSONArray()
-        var isDirect = false
 
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             if (obj.optString("id") == id) {
-                isDirect = obj.optString("source_type") == SubscriptionSourceType.DIRECT_CONFIG.name
+                val isDirect = obj.optString("source_type") == SubscriptionSourceType.DIRECT_CONFIG.name
                 obj.put("name", newName)
                 obj.put("url", newUrl)
                 obj.put("auto_update", autoUpdate)
                 obj.put("updated_at", System.currentTimeMillis())
-                if (isDirect && newUrl.contains("proxies:", ignoreCase = true)) {
-                    File(profilesDir(), "$id.yaml").writeText(newUrl, Charsets.UTF_8)
-                    obj.put("node_count", countYamlProxies(newUrl))
+                if (isDirect) {
+                    val normalized = normalizeToClashYaml(newUrl)
+                    if (normalized.contains("proxies:", ignoreCase = true)) {
+                        File(profilesDir(), "$id.yaml").writeText(normalized, Charsets.UTF_8)
+                        obj.put("node_count", countYamlProxies(normalized))
+                    }
                 }
             }
             newArr.put(obj)
@@ -960,6 +1165,7 @@ class MainActivity : AppCompatActivity() {
         if (prefs().getString("active_profile_id", "") == sub.id) {
             val nextId = if (newArr.length() > 0) newArr.getJSONObject(0).optString("id") else ""
             prefs().edit().putString("active_profile_id", nextId).apply()
+            CloudSyncPrefs.markActiveProfileUpdated(this)
         }
 
         refreshSubscriptionsUi(statusMessage = null)
@@ -1004,8 +1210,8 @@ class MainActivity : AppCompatActivity() {
             if (!body.contains("proxies:", ignoreCase = true)) {
                 throw IllegalArgumentException(
                     bi(
-                        "پاسخ این لینک به فرمت Clash YAML (دارای بخش proxies:) نیست.",
-                        "Response is not a valid Clash YAML (missing proxies: section)."
+                        "پاسخ این لینک به فرمت Clash YAML یا لیست کانفیگ معتبر نیست.",
+                        "Response is not a valid Clash YAML or proxy URI list."
                     )
                 )
             }
@@ -1054,6 +1260,7 @@ class MainActivity : AppCompatActivity() {
 
             saveProfilesArray(newArr)
             prefs().edit().putString("active_profile_id", id).apply()
+            CloudSyncPrefs.markActiveProfileUpdated(this@MainActivity)
             entry
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
@@ -1063,9 +1270,11 @@ class MainActivity : AppCompatActivity() {
     private fun reloadMihomoFromProfileFile(profileId: String, profileName: String): Boolean {
         val rawFile = File(profilesDir(), "$profileId.yaml")
         if (!rawFile.exists()) return false
+        val coreSettings = VpnSettingsPrefs.load(this)
         val body = rawFile.readText(Charsets.UTF_8)
-        val basePatched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret)
-        val finalYaml = VpnSettingsPrefs.patchMihomoConfig(this, basePatched)
+        val basePatched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret, coreSettings.allowLan)
+        val withSettings = VpnSettingsPrefs.patchMihomoConfig(basePatched, coreSettings)
+        val finalYaml = RoutingRulesManager.injectIntoMihomoYaml(this, withSettings)
 
         val cfgFile = File(File(filesDir, "mihomo").apply { mkdirs() }, "config.yaml")
         cfgFile.writeText(finalYaml, Charsets.UTF_8)
@@ -1107,7 +1316,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // اگر هیچ گروه Selector نبود، از GLOBAL استفاده شود
         if (selectorGroups.isEmpty()) {
             proxiesObj.optJSONObject("GLOBAL")?.let { globalObj ->
                 selectorGroups.add("GLOBAL" to globalObj)
@@ -1193,13 +1401,16 @@ class MainActivity : AppCompatActivity() {
     private fun normalizeToClashYaml(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.contains("proxies:", ignoreCase = true)) return trimmed
-        // اگر محتوا به صورت Base64 کد شده باشد و داخلش YAML باشد
+        // تبدیل لینک‌های مستقیم (VLESS / VMess / Trojan / SS) به Clash YAML
+        ProxyUriParser.parseBatchToClashYaml(trimmed)?.let { return it }
+        // اگر محتوا به صورت Base64 کد شده باشد و داخلش YAML یا URI باشد
         val decoded = runCatching {
             val clean = trimmed.replace("\n", "").replace("\r", "")
             String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
         }.getOrNull()
-        if (!decoded.isNullOrBlank() && decoded.contains("proxies:", ignoreCase = true)) {
-            return decoded
+        if (!decoded.isNullOrBlank()) {
+            if (decoded.contains("proxies:", ignoreCase = true)) return decoded
+            ProxyUriParser.parseBatchToClashYaml(decoded)?.let { return it }
         }
         return trimmed
     }
