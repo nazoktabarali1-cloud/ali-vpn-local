@@ -102,7 +102,8 @@ fun AliVpnApp(
     onResetUiSettings: () -> Unit = {},
     onCoreSettingsChanged: (VpnCoreSettings) -> Unit = {},
     onOpenCloudSync: () -> Unit = {},
-    onOpenLogs: () -> Unit = {}
+    onOpenLogs: () -> Unit = {},
+    onOpenTools: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -159,6 +160,10 @@ fun AliVpnApp(
                         if (currentTab != AliVpnTab.DASHBOARD) {
                             currentTabName = AliVpnTab.DASHBOARD.name
                         }
+                    },
+                    onOpenTools = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenTools()
                     },
                     onOpenLogs = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -298,6 +303,7 @@ private fun AliVpnTopHeader(
     themeMode: ThemeMode,
     isRtl: Boolean,
     onStatusClick: () -> Unit,
+    onOpenTools: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenCloudSync: () -> Unit,
     onCycleTheme: () -> Unit
@@ -340,13 +346,13 @@ private fun AliVpnTopHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     val shieldTint = if (connectionState == VpnConnectionState.CONNECTED) {
@@ -357,14 +363,14 @@ private fun AliVpnTopHeader(
 
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
                             .background(shieldTint.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         BrandShieldGlyph(
                             color = shieldTint,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -390,7 +396,7 @@ private fun AliVpnTopHeader(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
@@ -401,9 +407,9 @@ private fun AliVpnTopHeader(
                             .clickable(onClick = onStatusClick)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -419,6 +425,13 @@ private fun AliVpnTopHeader(
                                 maxLines = 1
                             )
                         }
+                    }
+
+                    TopHeaderIconButton(onClick = onOpenTools) {
+                        TopBarToolsGlyph(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
 
                     TopHeaderIconButton(onClick = onOpenLogs) {
@@ -439,7 +452,7 @@ private fun AliVpnTopHeader(
                         ThemeCycleGlyph(
                             themeMode = themeMode,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -461,15 +474,15 @@ private fun TopHeaderIconButton(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         ),
         modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(32.dp)
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -650,6 +663,22 @@ private fun BrandShieldGlyph(color: Color, modifier: Modifier = Modifier) {
             lineTo(size.width * 0.68f, size.height * 0.38f)
         }
         drawPath(path = check, color = color, style = stroke)
+    }
+}
+
+@Composable
+private fun TopBarToolsGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val r = CornerRadius(size.minDimension * 0.12f)
+        val stroke = Stroke(width = size.minDimension * 0.10f)
+        val cell = size.minDimension * 0.34f
+        val gap = size.minDimension * 0.12f
+        val start = size.minDimension * 0.10f
+
+        drawRoundRect(color = color, topLeft = Offset(start, start), size = Size(cell, cell), cornerRadius = r, style = stroke)
+        drawRoundRect(color = color, topLeft = Offset(start + cell + gap, start), size = Size(cell, cell), cornerRadius = r, style = stroke)
+        drawRoundRect(color = color, topLeft = Offset(start, start + cell + gap), size = Size(cell, cell), cornerRadius = r, style = stroke)
+        drawRoundRect(color = color, topLeft = Offset(start + cell + gap, start + cell + gap), size = Size(cell, cell), cornerRadius = r, style = stroke)
     }
 }
 
