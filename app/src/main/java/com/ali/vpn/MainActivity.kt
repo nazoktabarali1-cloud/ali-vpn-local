@@ -45,6 +45,7 @@ import com.ali.vpn.ui.SplitTunnelMode
 import com.ali.vpn.ui.SubscriptionItemUi
 import com.ali.vpn.ui.SubscriptionSourceType
 import com.ali.vpn.ui.SubscriptionsUiState
+import com.ali.vpn.ui.ToolsHubDialog
 import com.ali.vpn.ui.UiPrefs
 import com.ali.vpn.ui.UiSettings
 import com.ali.vpn.ui.VpnConnectionState
@@ -94,9 +95,10 @@ class MainActivity : AppCompatActivity() {
     private var serversState by mutableStateOf(ServersUiState())
     private var subscriptionsState by mutableStateOf(SubscriptionsUiState())
 
-    // وضعیت‌های Cloud Sync و Logs
+    // وضعیت‌های Cloud Sync، Logs و ToolsHub
     private var showCloudSyncDialog by mutableStateOf(false)
     private var showLogsDialog by mutableStateOf(false)
+    private var showToolsHub by mutableStateOf(false)
     private var cloudSyncConfig by mutableStateOf(CloudSyncConfig())
     private var isCloudSyncing by mutableStateOf(false)
     private var cloudSyncMessage by mutableStateOf<String?>(null)
@@ -262,6 +264,9 @@ class MainActivity : AppCompatActivity() {
                     },
                     onOpenLogs = {
                         showLogsDialog = true
+                    },
+                    onOpenTools = {
+                        showToolsHub = true
                     }
                 )
 
@@ -285,6 +290,20 @@ class MainActivity : AppCompatActivity() {
 
                 if (showLogsDialog) {
                     LogsDialog(onDismiss = { showLogsDialog = false })
+                }
+
+                if (showToolsHub) {
+                    ToolsHubDialog(
+                        onDismiss = { showToolsHub = false },
+                        onBackupRestored = {
+                            uiSettings = UiPrefs.load(this@MainActivity)
+                            syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this@MainActivity))
+                            refreshSubscriptionsUi()
+                            if (!VpnState.isConnected) {
+                                loadOfflineServerPreview()
+                            }
+                        }
+                    )
                 }
             }
         }
