@@ -15,12 +15,15 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.ali.vpn.core.AdvancedVpnPrefs
 import com.ali.vpn.core.ConnectionStatsTracker
 import com.ali.vpn.core.DataQuotaGuard
 import com.ali.vpn.core.QuotaStatus
 import com.ali.vpn.core.RoutingRulesManager
+import com.ali.vpn.core.SmartFailoverHelper
 import com.ali.vpn.core.VpnConnectionWatchdog
 import com.ali.vpn.ui.VpnSettingsPrefs
+import com.ali.vpn.widget.AliVpnWidgetProvider
 import hev.htproxy.TProxyService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +49,7 @@ import java.util.Locale
 import java.util.UUID
 
 object CrashLog {
-    const val BUILD_TAG = "v1.3.0-integrated"
+    const val BUILD_TAG = "v1.4.0-full"
     private val lock = Any()
 
     @Volatile
@@ -508,6 +511,7 @@ class VpnCoreService : VpnService() {
         VpnState.clearLogs()
         VpnState.addLog("[Step 1] build=${CrashLog.BUILD_TAG} beginConnect profile=$profileId")
         VpnState.emitState()
+        AliVpnWidgetProvider.refreshAllWidgets(this)
 
         startForegroundCompat(buildNotification("Ali VPN", "در حال اتصال..."))
 
@@ -598,6 +602,7 @@ class VpnCoreService : VpnService() {
                     VpnState.upTotalBytes = 0L
                     VpnState.connectedSinceMs = System.currentTimeMillis()
                     VpnState.emitState()
+                    AliVpnWidgetProvider.refreshAllWidgets(this@VpnCoreService)
                     updateNotification("Ali VPN • تست بدون TUN", profileName.ifBlank { "فقط هسته Mihomo فعال است" })
                     startStatsLoop(profileName)
                     startWatchdog()
@@ -685,6 +690,7 @@ class VpnCoreService : VpnService() {
                 VpnState.addLog("[Step 7] Connected successfully")
                 VpnState.addLog("[Step 7b] hevLog exists=${hevLog.exists()} size=${hevLog.length()}")
                 VpnState.emitState()
+                AliVpnWidgetProvider.refreshAllWidgets(this@VpnCoreService)
 
                 updateNotification("Ali VPN • متصل", profileName.ifBlank { "تونل فعال است" })
                 startStatsLoop(profileName)
@@ -700,6 +706,10 @@ class VpnCoreService : VpnService() {
 
     private fun startWatchdog() {
         VpnConnectionWatchdog.start(scope) {
+            val adv = AdvancedVpnPrefs.load(this@VpnCoreService)
+            if (adv.smartFailoverEnabled && SmartFailoverHelper.trySwitchToNextHealthyServer()) {
+                return@start
+            }
             VpnState.addLog("[Watchdog] Core unresponsive -> stopping VPN cleanly")
             stopVpnInternal(errorMsg = "اتصال به هسته Mihomo قطع شد.")
             stopSelf()
@@ -799,6 +809,7 @@ class VpnCoreService : VpnService() {
         VpnState.lastError = errorMsg
         VpnState.statusText = if (errorMsg.isBlank()) "قطع است" else "خطا در اتصال"
         VpnState.emitState()
+        AliVpnWidgetProvider.refreshAllWidgets(this)
 
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
     }
