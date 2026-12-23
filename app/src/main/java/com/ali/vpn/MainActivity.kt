@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.ali.vpn.core.AppShortcutHelper
 import com.ali.vpn.core.ClipboardConfigDetector
 import com.ali.vpn.core.DetectedConfigType
+import com.ali.vpn.core.NodeFilterHelper
 import com.ali.vpn.core.ProxyUriParser
 import com.ali.vpn.core.RoutingRulesManager
 import com.ali.vpn.core.SubscriptionAutoUpdater
@@ -34,6 +35,7 @@ import com.ali.vpn.ui.AccentPalette
 import com.ali.vpn.ui.AccentSwatchUi
 import com.ali.vpn.ui.AliVpnApp
 import com.ali.vpn.ui.AliVpnTheme
+import com.ali.vpn.ui.AndroidProDialog
 import com.ali.vpn.ui.AppLanguage
 import com.ali.vpn.ui.CloudSyncDialog
 import com.ali.vpn.ui.DashboardUiState
@@ -95,10 +97,11 @@ class MainActivity : AppCompatActivity() {
     private var serversState by mutableStateOf(ServersUiState())
     private var subscriptionsState by mutableStateOf(SubscriptionsUiState())
 
-    // وضعیت‌های Cloud Sync، Logs و ToolsHub
+    // وضعیت‌های دیالوگ‌ها
     private var showCloudSyncDialog by mutableStateOf(false)
     private var showLogsDialog by mutableStateOf(false)
     private var showToolsHub by mutableStateOf(false)
+    private var showProDialog by mutableStateOf(false)
     private var cloudSyncConfig by mutableStateOf(CloudSyncConfig())
     private var isCloudSyncing by mutableStateOf(false)
     private var cloudSyncMessage by mutableStateOf<String?>(null)
@@ -262,12 +265,9 @@ class MainActivity : AppCompatActivity() {
                         cloudSyncIsError = false
                         showCloudSyncDialog = true
                     },
-                    onOpenLogs = {
-                        showLogsDialog = true
-                    },
-                    onOpenTools = {
-                        showToolsHub = true
-                    }
+                    onOpenLogs = { showLogsDialog = true },
+                    onOpenTools = { showToolsHub = true },
+                    onOpenPro = { showProDialog = true }
                 )
 
                 if (showCloudSyncDialog) {
@@ -296,6 +296,20 @@ class MainActivity : AppCompatActivity() {
                     ToolsHubDialog(
                         onDismiss = { showToolsHub = false },
                         onBackupRestored = {
+                            uiSettings = UiPrefs.load(this@MainActivity)
+                            syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this@MainActivity))
+                            refreshSubscriptionsUi()
+                            if (!VpnState.isConnected) {
+                                loadOfflineServerPreview()
+                            }
+                        }
+                    )
+                }
+
+                if (showProDialog) {
+                    AndroidProDialog(
+                        onDismiss = { showProDialog = false },
+                        onSettingsUpdated = {
                             uiSettings = UiPrefs.load(this@MainActivity)
                             syncLegacyPrefsFromCoreSettings(VpnSettingsPrefs.load(this@MainActivity))
                             refreshSubscriptionsUi()
@@ -1351,6 +1365,7 @@ class MainActivity : AppCompatActivity() {
             for (i in 0 until allArr.length()) {
                 val nodeName = allArr.optString(i).trim()
                 if (nodeName.isEmpty() || nodeName.uppercase(Locale.US) in builtinNames) continue
+                if (NodeFilterHelper.isInfoNode(nodeName)) continue
                 val nodeObj = proxiesObj.optJSONObject(nodeName)
                 val nodeType = nodeObj?.optString("type").orEmpty()
                 if (nodeType.lowercase(Locale.US) in metaGroupTypes) continue
@@ -1400,7 +1415,7 @@ class MainActivity : AppCompatActivity() {
                 inProxies = line.trim().lowercase(Locale.US).startsWith("proxies:")
             } else if (inProxies && line.trimStart().startsWith("-")) {
                 val name = nameRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                if (name.isNotEmpty()) {
+                if (name.isNotEmpty() && !NodeFilterHelper.isInfoNode(name)) {
                     val proto = typeRegex.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                     result.add(
                         ServerItemUi(
@@ -1420,9 +1435,7 @@ class MainActivity : AppCompatActivity() {
     private fun normalizeToClashYaml(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.contains("proxies:", ignoreCase = true)) return trimmed
-        // تبدیل لینک‌های مستقیم (VLESS / VMess / Trojan / SS) به Clash YAML
         ProxyUriParser.parseBatchToClashYaml(trimmed)?.let { return it }
-        // اگر محتوا به صورت Base64 کد شده باشد و داخلش YAML یا URI باشد
         val decoded = runCatching {
             val clean = trimmed.replace("\n", "").replace("\r", "")
             String(Base64.decode(clean, Base64.DEFAULT), Charsets.UTF_8)
