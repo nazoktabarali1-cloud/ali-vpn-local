@@ -44,6 +44,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ali.vpn.VpnState
 import com.ali.vpn.core.AdvancedDisruptionPrefs
+import com.ali.vpn.core.AetherOptimizer
+import com.ali.vpn.core.AetherPrefs
+import com.ali.vpn.core.AetherProfile
+import com.ali.vpn.core.AetherUriParser
 import com.ali.vpn.core.BenchmarkConfig
 import com.ali.vpn.core.BenchmarkProgress
 import com.ali.vpn.core.BenchmarkReport
@@ -80,7 +84,7 @@ fun DisruptionCenterDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery, 4: SlipNet
+    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery, 4: SlipNet, 5: Aether
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
@@ -116,6 +120,13 @@ fun DisruptionCenterDialog(
     var slipHostInput by remember { mutableStateOf(slipCfg.bridgeHost) }
     var slipPortInput by remember { mutableStateOf(slipCfg.bridgePort.toString()) }
     var slipResolversInput by remember { mutableStateOf(slipCfg.resolverBypassList.joinToString("\n")) }
+
+    // State Tab 5 — Aether
+    var aetherCfg by remember { mutableStateOf(AetherPrefs.load(context)) }
+    var aetherUriInput by remember { mutableStateOf(aetherCfg.lastParsedUri) }
+    var aetherHostInput by remember { mutableStateOf(aetherCfg.bridgeHost) }
+    var aetherPortInput by remember { mutableStateOf(aetherCfg.bridgePort.toString()) }
+    var aetherEndpointsInput by remember { mutableStateOf(aetherCfg.endpointBypassList.joinToString("\n")) }
 
     fun showMsg(text: String, isErr: Boolean = false) {
         statusBanner = text
@@ -153,7 +164,8 @@ fun DisruptionCenterDialog(
                         )
                         Text(
                             text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}" +
-                                if (slipCfg.enabled) " · SlipNet ON" else "",
+                                (if (slipCfg.enabled) " · SlipNet ON" else "") +
+                                (if (aetherCfg.enabled) " · Aether ON" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = DCyan
                         )
@@ -173,6 +185,7 @@ fun DisruptionCenterDialog(
                     DisruptionTabChip("IP تمیز و Fragment", tab == 2) { tab = 2 }
                     DisruptionTabChip("بنچمارک و بازیابی", tab == 3) { tab = 3 }
                     DisruptionTabChip("SlipNet", tab == 4) { tab = 4 }
+                    DisruptionTabChip("Aether", tab == 5) { tab = 5 }
                 }
 
                 if (!statusBanner.isNullOrBlank()) {
@@ -730,6 +743,170 @@ fun DisruptionCenterDialog(
                                     colors = ButtonDefaults.buttonColors(containerColor = DGreen, contentColor = Color.Black)
                                 ) {
                                     Text("ذخیره تنظیمات پل و Resolverهای SlipNet", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        // -------------------- تب ۵: تنظیمات اختصاصی Aether --------------------
+                        5 -> {
+                            DCard("فعال‌سازی بهینه‌ساز Aether (MASQUE / H2 / Tor)") {
+                                DSwitchRow("فعال‌سازی حالت Aether و پل AETHER-BRIDGE", aetherCfg.enabled) {
+                                    val updated = aetherCfg.copy(enabled = it)
+                                    aetherCfg = updated
+                                    AetherPrefs.save(context, updated)
+                                    showMsg(AetherOptimizer.buildSummary(updated))
+                                }
+                                Text(
+                                    text = AetherOptimizer.buildSummary(aetherCfg),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (aetherCfg.enabled) DCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            DCard("وارد کردن و بهینه‌سازی خودکار لینک aether://") {
+                                OutlinedTextField(
+                                    value = aetherUriInput,
+                                    onValueChange = { aetherUriInput = it },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    label = { Text("لینک aether://...") },
+                                    placeholder = { Text("aether://162.159.198.207:443?protocol=masque&...") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val parsed = AetherUriParser.importAndOptimize(context, aetherUriInput)
+                                        if (parsed != null) {
+                                            aetherCfg = AetherPrefs.load(context)
+                                            aetherHostInput = aetherCfg.bridgeHost
+                                            aetherPortInput = aetherCfg.bridgePort.toString()
+                                            aetherEndpointsInput = aetherCfg.endpointBypassList.joinToString("\n")
+                                            showMsg(
+                                                "لینک «${parsed.name}» تحلیل و اعمال خودکار شد (${parsed.protocol}/${parsed.transport}, tor=${parsed.torMode})."
+                                            )
+                                        } else {
+                                            showMsg("لینک aether:// نامعتبر است.", true)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DCyan, contentColor = Color.Black)
+                                ) {
+                                    Text("تحلیل و اعمال خودکار لینک Aether", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            DCard("انتخاب پروفایل پایداری Aether") {
+                                AetherProfile.entries.forEach { prof ->
+                                    val selected = aetherCfg.profile == prof
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val updated = aetherCfg.copy(profile = prof)
+                                                aetherCfg = updated
+                                                AetherPrefs.save(context, updated)
+                                                showMsg("پروفایل Aether روی «${prof.titleFa}» تنظیم شد.")
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) DCyan.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) DCyan else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = prof.titleFa,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) DCyan else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "MTU ${prof.tunnelMtu} · Timeout ${prof.hevConnectTimeoutMs / 1000}s · QUIC Block: ${if (prof.blockQuicUdp443) "ON" else "OFF"}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (selected) {
+                                                Text("فعال ✓", color = DCyan, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            DCard("پل محلی SOCKS5 و Bypass اندپوینت‌ها") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = aetherHostInput,
+                                        onValueChange = { aetherHostInput = it },
+                                        singleLine = true,
+                                        label = { Text("Host پل") },
+                                        modifier = Modifier.weight(1.4f)
+                                    )
+                                    OutlinedTextField(
+                                        value = aetherPortInput,
+                                        onValueChange = { aetherPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                                        singleLine = true,
+                                        label = { Text("پورت SOCKS5") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                DSwitchRow("عبور ترافیک UDP از پل Aether", aetherCfg.bridgeUdpEnabled) {
+                                    val updated = aetherCfg.copy(bridgeUdpEnabled = it)
+                                    aetherCfg = updated
+                                    AetherPrefs.save(context, updated)
+                                }
+                                DSwitchRow("عبور مستقیم دامنه‌های ایرانی (.ir)", aetherCfg.bypassDomesticIr) {
+                                    val updated = aetherCfg.copy(bypassDomesticIr = it)
+                                    aetherCfg = updated
+                                    AetherPrefs.save(context, updated)
+                                }
+                                OutlinedTextField(
+                                    value = aetherEndpointsInput,
+                                    onValueChange = { aetherEndpointsInput = it },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    label = { Text("لیست IP اندپوینت‌های Bypass (هر خط یک IPv4)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val safeHost = aetherHostInput.trim().ifBlank { "127.0.0.1" }
+                                        val safePort = aetherPortInput.toIntOrNull()?.coerceIn(1024, 65535) ?: 1081
+                                        val endpoints = aetherEndpointsInput.lineSequence()
+                                            .map { it.trim() }
+                                            .filter { ModernTransportPrefs.isValidIpv4(it) }
+                                            .distinct()
+                                            .toList()
+                                        aetherHostInput = safeHost
+                                        aetherPortInput = safePort.toString()
+                                        aetherEndpointsInput = endpoints.joinToString("\n")
+                                        val updated = aetherCfg.copy(
+                                            bridgeHost = safeHost,
+                                            bridgePort = safePort,
+                                            endpointBypassList = endpoints
+                                        )
+                                        aetherCfg = updated
+                                        AetherPrefs.save(context, updated)
+                                        showMsg("تنظیمات Aether ذخیره شد (${updated.bridgeHost}:${updated.bridgePort} · ${endpoints.size} IP bypass).")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DGreen, contentColor = Color.Black)
+                                ) {
+                                    Text("ذخیره تنظیمات پل و Bypass اندپوینت‌ها", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
