@@ -57,6 +57,9 @@ import com.ali.vpn.core.ModernTransportPrefs
 import com.ali.vpn.core.NodeHealthGrade
 import com.ali.vpn.core.ResiliencePrefs
 import com.ali.vpn.core.ResilienceProfile
+import com.ali.vpn.core.SlipNetOptimizer
+import com.ali.vpn.core.SlipNetPrefs
+import com.ali.vpn.core.SlipNetProfile
 import com.ali.vpn.core.TransportStrategy
 import com.ali.vpn.core.XrayFragmentEngine
 import com.ali.vpn.core.XrayFragmentPrefs
@@ -77,7 +80,7 @@ fun DisruptionCenterDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery
+    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery, 4: SlipNet
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
@@ -107,6 +110,12 @@ fun DisruptionCenterDialog(
     var benchProgress by remember { mutableStateOf<BenchmarkProgress?>(null) }
     var benchReport by remember { mutableStateOf<BenchmarkReport?>(null) }
     var isRecovering by remember { mutableStateOf(false) }
+
+    // State Tab 4 — SlipNet
+    var slipCfg by remember { mutableStateOf(SlipNetPrefs.load(context)) }
+    var slipHostInput by remember { mutableStateOf(slipCfg.bridgeHost) }
+    var slipPortInput by remember { mutableStateOf(slipCfg.bridgePort.toString()) }
+    var slipResolversInput by remember { mutableStateOf(slipCfg.resolverBypassList.joinToString("\n")) }
 
     fun showMsg(text: String, isErr: Boolean = false) {
         statusBanner = text
@@ -143,7 +152,8 @@ fun DisruptionCenterDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}",
+                            text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}" +
+                                if (slipCfg.enabled) " · SlipNet ON" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = DCyan
                         )
@@ -162,6 +172,7 @@ fun DisruptionCenterDialog(
                     DisruptionTabChip("روش‌های نوین و پل", tab == 1) { tab = 1 }
                     DisruptionTabChip("IP تمیز و Fragment", tab == 2) { tab = 2 }
                     DisruptionTabChip("بنچمارک و بازیابی", tab == 3) { tab = 3 }
+                    DisruptionTabChip("SlipNet", tab == 4) { tab = 4 }
                 }
 
                 if (!statusBanner.isNullOrBlank()) {
@@ -587,6 +598,138 @@ fun DisruptionCenterDialog(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        // -------------------- تب ۴: تنظیمات اختصاصی SlipNet --------------------
+                        4 -> {
+                            DCard("فعال‌سازی بهینه‌ساز SlipNet / DNS Tunnel") {
+                                DSwitchRow("فعال‌سازی حالت SlipNet و پل SLIPNET-BRIDGE", slipCfg.enabled) {
+                                    val updated = slipCfg.copy(enabled = it)
+                                    slipCfg = updated
+                                    SlipNetPrefs.save(context, updated)
+                                    showMsg(SlipNetOptimizer.buildSummary(updated))
+                                }
+                                Text(
+                                    text = SlipNetOptimizer.buildSummary(slipCfg),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (slipCfg.enabled) DGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            DCard("انتخاب پروفایل پایداری SlipNet") {
+                                SlipNetProfile.entries.forEach { prof ->
+                                    val selected = slipCfg.profile == prof
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val updated = slipCfg.copy(profile = prof)
+                                                slipCfg = updated
+                                                SlipNetPrefs.save(context, updated)
+                                                showMsg("پروفایل SlipNet روی «${prof.titleFa}» تنظیم شد.")
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) DCyan.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) DCyan else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = prof.titleFa,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) DCyan else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "MTU ${prof.tunnelMtu} · Timeout ${prof.hevConnectTimeoutMs / 1000}s · QUIC Block: ${if (prof.blockQuicUdp443) "ON" else "OFF"}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (selected) {
+                                                Text("فعال ✓", color = DCyan, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            DCard("پل محلی SOCKS5 و مسیر Resolverها") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = slipHostInput,
+                                        onValueChange = { slipHostInput = it },
+                                        singleLine = true,
+                                        label = { Text("Host پل") },
+                                        modifier = Modifier.weight(1.4f)
+                                    )
+                                    OutlinedTextField(
+                                        value = slipPortInput,
+                                        onValueChange = { slipPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                                        singleLine = true,
+                                        label = { Text("پورت SOCKS5") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                DSwitchRow("عبور ترافیک UDP از پل SlipNet", slipCfg.bridgeUdpEnabled) {
+                                    val updated = slipCfg.copy(bridgeUdpEnabled = it)
+                                    slipCfg = updated
+                                    SlipNetPrefs.save(context, updated)
+                                }
+                                DSwitchRow("عبور مستقیم دامنه‌های ایرانی (.ir)", slipCfg.bypassDomesticIr) {
+                                    val updated = slipCfg.copy(bypassDomesticIr = it)
+                                    slipCfg = updated
+                                    SlipNetPrefs.save(context, updated)
+                                }
+                                OutlinedTextField(
+                                    value = slipResolversInput,
+                                    onValueChange = { slipResolversInput = it },
+                                    minLines = 3,
+                                    maxLines = 5,
+                                    label = { Text("لیست Resolverهای Bypass (هر خط یک IPv4)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val safeHost = slipHostInput.trim().ifBlank { "127.0.0.1" }
+                                        val safePort = slipPortInput.toIntOrNull()?.coerceIn(1024, 65535) ?: 1080
+                                        val resolvers = slipResolversInput.lineSequence()
+                                            .map { it.trim() }
+                                            .filter { ModernTransportPrefs.isValidIpv4(it) }
+                                            .distinct()
+                                            .toList()
+                                            .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+                                        slipHostInput = safeHost
+                                        slipPortInput = safePort.toString()
+                                        slipResolversInput = resolvers.joinToString("\n")
+                                        val updated = slipCfg.copy(
+                                            bridgeHost = safeHost,
+                                            bridgePort = safePort,
+                                            resolverBypassList = resolvers
+                                        )
+                                        slipCfg = updated
+                                        SlipNetPrefs.save(context, updated)
+                                        showMsg("تنظیمات SlipNet ذخیره شد (${updated.bridgeHost}:${updated.bridgePort} · ${resolvers.size} resolver).")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DGreen, contentColor = Color.Black)
+                                ) {
+                                    Text("ذخیره تنظیمات پل و Resolverهای SlipNet", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
