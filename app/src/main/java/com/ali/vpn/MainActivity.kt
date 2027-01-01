@@ -12,26 +12,12 @@ import android.util.Base64
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.ali.vpn.core.AetherPrefs
@@ -207,120 +193,92 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AliVpnApp(
-                        dashboardState = dashboardState,
-                        serversState = serversState,
-                        subscriptionsState = subscriptionsState,
-                        themeMode = uiSettings.themeMode,
-                        selectedAccentKey = uiSettings.accent.id,
-                        languageCode = uiSettings.language.code,
-                        onThemeModeChange = { mode ->
-                            val updated = uiSettings.copy(themeMode = mode)
-                            uiSettings = updated
-                            UiPrefs.save(this@MainActivity, updated)
-                            CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
-                        },
-                        onAccentChange = { key ->
-                            val updated = uiSettings.copy(accent = AccentPalette.fromId(key))
-                            uiSettings = updated
-                            UiPrefs.save(this@MainActivity, updated)
-                            CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
-                        },
-                        onLanguageChange = { code ->
-                            val updated = uiSettings.copy(language = AppLanguage.fromCode(code))
-                            uiSettings = updated
-                            UiPrefs.save(this@MainActivity, updated)
-                            AppShortcutHelper.registerDefaultShortcuts(
-                                this@MainActivity,
-                                updated.language == AppLanguage.FA
-                            )
-                            CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
-                        },
-                        onToggleConnection = { toggleVpnConnection() },
-                        onRefreshIp = { refreshPublicIp(useProxy = VpnState.isConnected) },
-                        onTestActivePing = { testActiveServerPing() },
-                        onSelectServer = { server -> selectServer(server) },
-                        onTestSinglePing = { server -> testSingleServerPing(server) },
-                        onTestAllPings = { testAllServersPing() },
-                        onSelectSubscription = { sub -> selectSubscription(sub) },
-                        onAddSubscriptionUrl = { name, url, autoUpdate ->
-                            fetchSubscriptionUrl(
-                                customName = name,
-                                urlStr = url,
-                                existingId = "",
-                                autoUpdate = autoUpdate
-                            )
-                        },
-                        onImportDirectConfig = { name, rawConfig ->
-                            importDirectConfig(name, rawConfig)
-                        },
-                        onUpdateSubscription = { sub ->
-                            fetchSubscriptionUrl(
-                                customName = sub.name,
-                                urlStr = sub.url,
-                                existingId = sub.id,
-                                autoUpdate = sub.autoUpdateEnabled
-                            )
-                        },
-                        onUpdateAllSubscriptions = { updateAllSubscriptions() },
-                        onEditSubscription = { id, newName, newUrl, autoUpdate ->
-                            editSubscription(id, newName, newUrl, autoUpdate)
-                        },
-                        onDeleteSubscription = { sub -> deleteSubscription(sub) },
-                        accentOptions = accentSwatches,
-                        appVersion = appVersion,
-                        snackbarHostState = snackbarHostState,
-                        onResetUiSettings = {
-                            val defaults = UiSettings()
-                            uiSettings = defaults
-                            UiPrefs.save(this@MainActivity, defaults)
-                            CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
-                            showToast(bi("تنظیمات به حالت پیش‌فرض بازگشت.", "Settings reset to defaults."))
-                        },
-                        onCoreSettingsChanged = { core ->
-                            syncLegacyPrefsFromCoreSettings(core)
-                            CloudSyncPrefs.markCoreSettingsUpdated(this@MainActivity)
-                        },
-                        onOpenCloudSync = {
-                            cloudSyncConfig = CloudSyncPrefs.load(this@MainActivity)
-                            cloudSyncMessage = null
-                            cloudSyncIsError = false
-                            showCloudSyncDialog = true
-                        },
-                        onOpenLogs = { showLogsDialog = true },
-                        onOpenTools = { showToolsHub = true },
-                        onOpenPro = { showProDialog = true },
-                        onOpenSmart = { showSmartDialog = true }
-                    )
-
-                    // دکمه دسترسی مستقیم به مرکز ضد اختلال (SlipNet / Aether / Clean IP / Fragment / Benchmark)
-                    Surface(
-                        onClick = { showDisruptionDialog = true },
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xE605080D),
-                        border = BorderStroke(1.dp, Color(0x9900E5FF)),
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 14.dp, bottom = 84.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "⚡ ",
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                text = bi("مرکز ضد اختلال", "Anti-Disruption"),
-                                color = Color(0xFF00E5FF),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
+                AliVpnApp(
+                    dashboardState = dashboardState,
+                    serversState = serversState,
+                    subscriptionsState = subscriptionsState,
+                    themeMode = uiSettings.themeMode,
+                    selectedAccentKey = uiSettings.accent.id,
+                    languageCode = uiSettings.language.code,
+                    onThemeModeChange = { mode ->
+                        val updated = uiSettings.copy(themeMode = mode)
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
+                    },
+                    onAccentChange = { key ->
+                        val updated = uiSettings.copy(accent = AccentPalette.fromId(key))
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
+                    },
+                    onLanguageChange = { code ->
+                        val updated = uiSettings.copy(language = AppLanguage.fromCode(code))
+                        uiSettings = updated
+                        UiPrefs.save(this@MainActivity, updated)
+                        AppShortcutHelper.registerDefaultShortcuts(
+                            this@MainActivity,
+                            updated.language == AppLanguage.FA
+                        )
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
+                    },
+                    onToggleConnection = { toggleVpnConnection() },
+                    onRefreshIp = { refreshPublicIp(useProxy = VpnState.isConnected) },
+                    onTestActivePing = { testActiveServerPing() },
+                    onSelectServer = { server -> selectServer(server) },
+                    onTestSinglePing = { server -> testSingleServerPing(server) },
+                    onTestAllPings = { testAllServersPing() },
+                    onSelectSubscription = { sub -> selectSubscription(sub) },
+                    onAddSubscriptionUrl = { name, url, autoUpdate ->
+                        fetchSubscriptionUrl(
+                            customName = name,
+                            urlStr = url,
+                            existingId = "",
+                            autoUpdate = autoUpdate
+                        )
+                    },
+                    onImportDirectConfig = { name, rawConfig ->
+                        importDirectConfig(name, rawConfig)
+                    },
+                    onUpdateSubscription = { sub ->
+                        fetchSubscriptionUrl(
+                            customName = sub.name,
+                            urlStr = sub.url,
+                            existingId = sub.id,
+                            autoUpdate = sub.autoUpdateEnabled
+                        )
+                    },
+                    onUpdateAllSubscriptions = { updateAllSubscriptions() },
+                    onEditSubscription = { id, newName, newUrl, autoUpdate ->
+                        editSubscription(id, newName, newUrl, autoUpdate)
+                    },
+                    onDeleteSubscription = { sub -> deleteSubscription(sub) },
+                    accentOptions = accentSwatches,
+                    appVersion = appVersion,
+                    snackbarHostState = snackbarHostState,
+                    onResetUiSettings = {
+                        val defaults = UiSettings()
+                        uiSettings = defaults
+                        UiPrefs.save(this@MainActivity, defaults)
+                        CloudSyncPrefs.markUiSettingsUpdated(this@MainActivity)
+                        showToast(bi("تنظیمات به حالت پیش‌فرض بازگشت.", "Settings reset to defaults."))
+                    },
+                    onCoreSettingsChanged = { core ->
+                        syncLegacyPrefsFromCoreSettings(core)
+                        CloudSyncPrefs.markCoreSettingsUpdated(this@MainActivity)
+                    },
+                    onOpenCloudSync = {
+                        cloudSyncConfig = CloudSyncPrefs.load(this@MainActivity)
+                        cloudSyncMessage = null
+                        cloudSyncIsError = false
+                        showCloudSyncDialog = true
+                    },
+                    onOpenLogs = { showLogsDialog = true },
+                    onOpenTools = { showToolsHub = true },
+                    onOpenPro = { showProDialog = true },
+                    onOpenSmart = { showSmartDialog = true },
+                    onOpenDisruption = { showDisruptionDialog = true }
+                )
 
                 if (showCloudSyncDialog) {
                     CloudSyncDialog(
