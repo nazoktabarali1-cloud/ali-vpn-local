@@ -11,17 +11,18 @@ import kotlinx.coroutines.launch
 
 /**
  * پایشگر پس‌زمینه خروج واقعی اینترنت از تونل Mihomo.
- * در صورت تشخیص قطع مداوم ترافیک، بازیابی پله‌ای EgressRecoveryEngine را اجرا می‌کند.
+ * - سلامت و تاخیر واقعی را برای یادگیری آنلاین به AdaptiveStrategyEngine گزارش می‌دهد.
+ * - در صورت تشخیص قطع مداوم یا تغییر شبکه، چرخه بسته هوشمند (Closed-Loop) را اجرا می‌کند.
  */
 object EgressWatchdog {
 
     private var watchdogJob: Job? = null
     private var consecutiveFailures = 0
+    private var lastContextKey: String = ""
 
-    // فاصله بررسی (ثانیه) و آستانه شکست پیاپی قبل از شروع بازیابی
     private const val CHECK_INTERVAL_MS = 25_000L
     private const val INITIAL_DELAY_MS = 12_000L
-    private const val RECOVERY_COOLDOWN_MS = 45_000L
+    private const val RECOVERY_COOLDOWN_MS = 50_000L
     private const val FAILURE_THRESHOLD = 2
 
     fun start(
@@ -32,6 +33,7 @@ object EgressWatchdog {
         stop()
         val appCtx = context.applicationContext
         consecutiveFailures = 0
+        lastContextKey = AdaptiveStrategyEngine.detectNetworkContext(appCtx).carrierKey
 
         watchdogJob = scope.launch(Dispatchers.IO) {
             delay(INITIAL_DELAY_MS)
@@ -42,9 +44,38 @@ object EgressWatchdog {
                     continue
                 }
 
-                val (alive, _) = EgressRecoveryEngine.checkRealEgress(
+                // تشخیص تغییر ناگهانی شبکه (مثلاً جابه‌جایی بین وای‌فای و دیتای همراه)
+                val curNetCtx = AdaptiveStrategyEngine.detectNetworkContext(appCtx)
+                if (lastContextKey.isNotBlank() && curNetCtx.carrierKey != lastContextKey &&
+                    curNetCtx.networkType != DetectedNetworkType.OFFLINE
+                ) {
+                    VpnState.addLog("[Watchdog] Network changed ($lastContextKey -> ${curNetCtx.carrierKey}); re-evaluating strategy...")
+                    lastContextKey = curNetCtx.carrierKey
+                    val decision = runCatching {
+                        AdaptiveStrategyEngine.analyzeAndSelectBest(
+                            context = appCtx,
+                            applyAutomatically = true,
+                            scanCleanIpsIfNeeded = false,
+                            respectHysteresis = false
+                        )
+                    }.getOrNull()
+                    if (decision != null && decision.needsHotReload && VpnState.isConnected) {
+                        onHotReloadRequested()
+                        delay(RECOVERY_COOLDOWN_MS)
+                        continue
+                    }
+                }
+
+                val (alive, rttMs) = EgressRecoveryEngine.checkRealEgress(
                     proxyPort = VpnState.MIXED_PORT,
                     timeoutMs = 4500
+                )
+
+                // ارسال بازخورد پیوسته به حافظه یادگیرنده بیزی
+                AdaptiveStrategyEngine.notifyRuntimeHealthFeedback(
+                    context = appCtx,
+                    healthy = alive,
+                    rttMs = rttMs
                 )
 
                 if (alive) {
@@ -54,11 +85,32 @@ object EgressWatchdog {
                     VpnState.addLog("[Watchdog] Egress check failed ($consecutiveFailures/$FAILURE_THRESHOLD)")
                     if (consecutiveFailures >= FAILURE_THRESHOLD) {
                         consecutiveFailures = 0
-                        val report = EgressRecoveryEngine.runAutoRecovery(appCtx)
-                        VpnState.addLog("[Watchdog] Recovery result: ${report.messageFa}")
-                        if (report.needsHotReload && VpnState.isConnected) {
-                            onHotReloadRequested()
+                        VpnState.addLog("[Watchdog] Starting Adaptive Closed-Loop Optimization...")
+
+                        val loopReport = runCatching {
+                            AdaptiveStrategyEngine.runClosedLoopOptimization(
+                                context = appCtx,
+                                maxAttempts = 3,
+                                settleDelayMs = 2600L,
+                                minAcceptableQuality = 55,
+                                onStage = { stage -> VpnState.addLog("[Watchdog-AI] $stage") },
+                                onApplyAndHotReload = {
+                                    if (VpnState.isConnected) onHotReloadRequested()
+                                }
+                            )
+                        }.getOrNull()
+
+                        if (loopReport != null) {
+                            VpnState.addLog("[Watchdog] Closed-Loop result: ${loopReport.messageFa}")
+                        } else {
+                            // فال‌بک ایمن به بازیابی سه‌مرحله‌ای کلاسیک
+                            val report = EgressRecoveryEngine.runAutoRecovery(appCtx)
+                            VpnState.addLog("[Watchdog] Fallback recovery: ${report.messageFa}")
+                            if (report.needsHotReload && VpnState.isConnected) {
+                                onHotReloadRequested()
+                            }
                         }
+
                         delay(RECOVERY_COOLDOWN_MS)
                         continue
                     }
