@@ -1,0 +1,680 @@
+package com.ali.vpn.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.ali.vpn.VpnState
+import com.ali.vpn.core.AdvancedDisruptionPrefs
+import com.ali.vpn.core.BenchmarkConfig
+import com.ali.vpn.core.BenchmarkProgress
+import com.ali.vpn.core.BenchmarkReport
+import com.ali.vpn.core.CleanIpScanProgress
+import com.ali.vpn.core.CleanIpScanResult
+import com.ali.vpn.core.CleanIpScanner
+import com.ali.vpn.core.DisruptionBenchmark
+import com.ali.vpn.core.EgressRecoveryEngine
+import com.ali.vpn.core.FragmentPreset
+import com.ali.vpn.core.ModernTransportPrefs
+import com.ali.vpn.core.NodeHealthGrade
+import com.ali.vpn.core.ResiliencePrefs
+import com.ali.vpn.core.ResilienceProfile
+import com.ali.vpn.core.TransportStrategy
+import com.ali.vpn.core.XrayFragmentEngine
+import com.ali.vpn.core.XrayFragmentPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+private val DGreen = Color(0xFF10B981)
+private val DAmber = Color(0xFFF59E0B)
+private val DRed = Color(0xFFEF4444)
+private val DCyan = Color(0xFF00E5FF)
+
+@Composable
+fun DisruptionCenterDialog(
+    onDismiss: () -> Unit,
+    onHotReloadCore: () -> Unit,
+    onSelectNodeByName: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+
+    // State Tab 0 — Resilience
+    var activeProfile by remember { mutableStateOf(ResiliencePrefs.getProfile(context)) }
+    var tcpConcurrent by remember { mutableStateOf(ResiliencePrefs.isTcpConcurrentEnabled(context)) }
+    var snifferEnabled by remember { mutableStateOf(ResiliencePrefs.isSnifferEnabled(context)) }
+    var hardenDns by remember { mutableStateOf(ResiliencePrefs.isHardenedDnsEnabled(context)) }
+    var autoGroups by remember { mutableStateOf(ResiliencePrefs.isAutoGroupsEnabled(context)) }
+
+    // State Tab 1 — Modern Transport & Advanced
+    var transportCfg by remember { mutableStateOf(ModernTransportPrefs.load(context)) }
+    var advCfg by remember { mutableStateOf(AdvancedDisruptionPrefs.load(context)) }
+    var bridgeInput by remember { mutableStateOf(advCfg.customBridgeNodeName) }
+    var hy2ObfsInput by remember { mutableStateOf(advCfg.hy2SalamanderPassword) }
+
+    // State Tab 2 — Clean IP Scanner & Xray Fragment
+    var xrayCfg by remember { mutableStateOf(XrayFragmentPrefs.load(context)) }
+    val xrayBinaryOk = remember { XrayFragmentEngine.isBinaryAvailable(context) }
+    var isScanningIps by remember { mutableStateOf(false) }
+    var scanProgress by remember { mutableStateOf<CleanIpScanProgress?>(null) }
+    var scannedIps by remember { mutableStateOf<List<CleanIpScanResult>>(emptyList()) }
+    var manualIpsText by remember { mutableStateOf(transportCfg.cleanIps.joinToString("\n")) }
+
+    // State Tab 3 — Benchmark & Egress Recovery
+    var isBenchmarking by remember { mutableStateOf(false) }
+    var benchProgress by remember { mutableStateOf<BenchmarkProgress?>(null) }
+    var benchReport by remember { mutableStateOf<BenchmarkReport?>(null) }
+    var isRecovering by remember { mutableStateOf(false) }
+
+    fun showMsg(text: String, isErr: Boolean = false) {
+        statusBanner = text
+        statusIsError = isErr
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "مرکز ضد اختلال (Anti-Disruption)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DCyan
+                        )
+                    }
+                    TextButton(onClick = onDismiss) { Text("بستن") }
+                }
+
+                // تب‌های بالا
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DisruptionTabChip("حالت اختلال", tab == 0) { tab = 0 }
+                    DisruptionTabChip("روش‌های نوین و پل", tab == 1) { tab = 1 }
+                    DisruptionTabChip("IP تمیز و Fragment", tab == 2) { tab = 2 }
+                    DisruptionTabChip("بنچمارک و بازیابی", tab == 3) { tab = 3 }
+                }
+
+                if (!statusBanner.isNullOrBlank()) {
+                    val color = if (statusIsError) DRed else DGreen
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = color.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = statusBanner!!,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = color,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (tab) {
+                        // -------------------- تب ۰: پروفایل‌های اختلال --------------------
+                        0 -> {
+                            DCard("انتخاب پروفایل پایداری شبکه") {
+                                ResilienceProfile.entries.forEach { prof ->
+                                    val selected = activeProfile == prof
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                activeProfile = prof
+                                                ResiliencePrefs.setProfile(context, prof)
+                                                showMsg("پروفایل روی «${prof.titleFa}» تنظیم شد.")
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) DGreen.copy(alpha = 0.16f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) DGreen else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = prof.titleFa,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (selected) DGreen else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "MTU ${prof.recommendedMtu} · KeepAlive ${prof.keepAliveIntervalSec}s · Timeout ${prof.hevConnectTimeoutMs / 1000}s",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (selected) {
+                                                Text("فعال ✓", color = DGreen, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            DCard("موتورهای پایه‌ای هسته Mihomo") {
+                                DSwitchRow("اتصال همزمان TCP (TCP Concurrent)", tcpConcurrent) {
+                                    tcpConcurrent = it
+                                    ResiliencePrefs.setTcpConcurrentEnabled(context, it)
+                                }
+                                DSwitchRow("بازرسی SNI ضد اختلال DNS (Sniffer)", snifferEnabled) {
+                                    snifferEnabled = it
+                                    ResiliencePrefs.setSnifferEnabled(context, it)
+                                }
+                                DSwitchRow("DNS ضد مسمومیت (DoH/DoT + .ir مستقیم)", hardenDns) {
+                                    hardenDns = it
+                                    ResiliencePrefs.setHardenedDnsEnabled(context, it)
+                                }
+                                DSwitchRow("گروه‌های هوشمند AUTO-FAST/FALLBACK/BALANCE", autoGroups) {
+                                    autoGroups = it
+                                    ResiliencePrefs.setAutoGroupsEnabled(context, it)
+                                }
+                            }
+                        }
+
+                        // -------------------- تب ۱: روش‌های نوین، Smux و پل --------------------
+                        1 -> {
+                            DCard("استراتژی ترنسپورت مدرن") {
+                                TransportStrategy.entries.forEach { st ->
+                                    val selected = transportCfg.strategy == st
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val updated = transportCfg.copy(strategy = st)
+                                                transportCfg = updated
+                                                ModernTransportPrefs.save(context, updated)
+                                                showMsg("استراتژی روی «${st.titleFa}» قرار گرفت.")
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) DCyan.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) DCyan else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text(
+                                                text = st.titleFa,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) DCyan else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = st.descriptionFa,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            DCard("مالتی‌پلکس Smux، شبکه همراه و QUIC") {
+                                DSwitchRow("فعال‌سازی Smux + Padding (ضد DPI، حفظ Vision)", advCfg.smuxEnabled) {
+                                    val updated = advCfg.copy(smuxEnabled = it)
+                                    advCfg = updated
+                                    AdvancedDisruptionPrefs.save(context, updated)
+                                }
+                                DSwitchRow("خاموش کردن TFO روی همراه (جلوگیری از قطع خاموش)", advCfg.disableTfoForCellular) {
+                                    val updated = advCfg.copy(disableTfoForCellular = it)
+                                    advCfg = updated
+                                    AdvancedDisruptionPrefs.save(context, updated)
+                                }
+                                DSwitchRow("تیونینگ Hysteria2 / TUIC v5 (BBR + Reduce-RTT)", transportCfg.enableQuicTuning) {
+                                    val updated = transportCfg.copy(enableQuicTuning = it)
+                                    transportCfg = updated
+                                    ModernTransportPrefs.save(context, updated)
+                                }
+                                DSwitchRow("ایزوله‌سازی DNS سرور پروکسی", transportCfg.enableProxyServerDnsPinning) {
+                                    val updated = transportCfg.copy(enableProxyServerDnsPinning = it)
+                                    transportCfg = updated
+                                    ModernTransportPrefs.save(context, updated)
+                                }
+                            }
+
+                            DCard("تانل دوپله (Bridge / Relay) و Hysteria2 Obfs") {
+                                OutlinedTextField(
+                                    value = bridgeInput,
+                                    onValueChange = { bridgeInput = it },
+                                    singleLine = true,
+                                    label = { Text("نام نود واسط/ایران برای dialer-proxy (اختیاری)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = hy2ObfsInput,
+                                    onValueChange = { hy2ObfsInput = it },
+                                    singleLine = true,
+                                    label = { Text("رمز Salamander برای Hysteria2 (اختیاری)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val updated = advCfg.copy(
+                                            customBridgeNodeName = bridgeInput.trim(),
+                                            hy2SalamanderPassword = hy2ObfsInput.trim()
+                                        )
+                                        advCfg = updated
+                                        AdvancedDisruptionPrefs.save(context, updated)
+                                        showMsg("تنظیمات پل (dialer-proxy) و Salamander ذخیره شد.")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("ذخیره تنظیمات پل و مبهم‌سازی") }
+                            }
+                        }
+
+                        // -------------------- تب ۲: اسکنر IP تمیز و Xray Fragment --------------------
+                        2 -> {
+                            DCard("اسکنر زنده IP تمیز (تست واقعی TLS + SNI)") {
+                                Button(
+                                    enabled = !isScanningIps,
+                                    onClick = {
+                                        scope.launch {
+                                            isScanningIps = true
+                                            scannedIps = emptyList()
+                                            scanProgress = null
+                                            val found = CleanIpScanner.scan(
+                                                candidates = CleanIpScanner.generateCandidateIps(36),
+                                                onProgress = { p ->
+                                                    scope.launch(Dispatchers.Main.immediate) {
+                                                        scanProgress = p
+                                                    }
+                                                }
+                                            )
+                                            isScanningIps = false
+                                            scannedIps = found
+                                            if (found.isNotEmpty()) {
+                                                val topIps = found.map { it.ip }
+                                                manualIpsText = topIps.joinToString("\n")
+                                                val updated = transportCfg.copy(
+                                                    cleanIps = topIps,
+                                                    activeCleanIpIndex = 0,
+                                                    strategy = TransportStrategy.CLEAN_IP_WS_0RTT
+                                                )
+                                                transportCfg = updated
+                                                ModernTransportPrefs.save(context, updated)
+                                                showMsg("${found.size} عدد IP تمیز پیدا و ذخیره شد (سریع‌ترین: ${found.first().ip} / ${found.first().rttMs}ms).")
+                                            } else {
+                                                showMsg("هیچ IP تمیزی در این دور پاسخ نداد؛ دوباره تست کنید.", true)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DGreen, contentColor = Color.Black)
+                                ) {
+                                    if (isScanningIps) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("در حال اسکن ${scanProgress?.scanned ?: 0}/${scanProgress?.total ?: 36} (پیداشده: ${scanProgress?.foundCount ?: 0})")
+                                    } else {
+                                        Text("شروع اسکن زنده IP تمیز Cloudflare", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                if (scannedIps.isNotEmpty()) {
+                                    scannedIps.forEach { item ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "\u2066${item.ip}\u2069",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+                                            )
+                                            Text(
+                                                text = "${item.rttMs} ms · TLS ✓",
+                                                color = DGreen,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = manualIpsText,
+                                    onValueChange = { manualIpsText = it },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    label = { Text("لیست IPهای تمیز (هر خط یک IPv4)") },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val parsed = manualIpsText.lineSequence()
+                                            .map { it.trim() }
+                                            .filter { ModernTransportPrefs.isValidIpv4(it) }
+                                            .distinct()
+                                            .toList()
+                                        val updated = transportCfg.copy(cleanIps = parsed, activeCleanIpIndex = 0)
+                                        transportCfg = updated
+                                        ModernTransportPrefs.save(context, updated)
+                                        showMsg("${parsed.size} عدد IP تمیز ذخیره شد.")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("ذخیره لیست IP تمیز") }
+                            }
+
+                            DCard("موتور کمکی Xray TLS Fragmentation + UDP Noise") {
+                                Text(
+                                    text = if (xrayBinaryOk) "وضعیت باینری libxray.so: آماده ✓"
+                                    else "وضعیت باینری libxray.so: موجود نیست (برای فعال‌سازی، libxray.so را در jniLibs/arm64-v8a قرار دهید)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (xrayBinaryOk) DGreen else DAmber
+                                )
+                                DSwitchRow("اتصال خودکار Mihomo به پل Xray Fragment", advCfg.xrayFragmentBridgeEnabled) {
+                                    val updated = advCfg.copy(xrayFragmentBridgeEnabled = it)
+                                    advCfg = updated
+                                    AdvancedDisruptionPrefs.save(context, updated)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FragmentPreset.entries.forEach { preset ->
+                                        DisruptionTabChip(preset.titleFa, xrayCfg.preset == preset) {
+                                            xrayCfg = XrayFragmentPrefs.applyPreset(context, preset)
+                                            showMsg(XrayFragmentEngine.buildSummary(xrayCfg))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -------------------- تب ۳: بنچمارک دومرحله‌ای و بازیابی خودکار --------------------
+                        3 -> {
+                            DCard("بازیابی خودکار هنگام اختلال ناگهانی") {
+                                Button(
+                                    enabled = !isRecovering,
+                                    onClick = {
+                                        scope.launch {
+                                            isRecovering = true
+                                            val rep = EgressRecoveryEngine.runAutoRecovery(context)
+                                            isRecovering = false
+                                            showMsg(rep.messageFa, !rep.ok)
+                                            if (rep.needsHotReload) {
+                                                activeProfile = ResiliencePrefs.getProfile(context)
+                                                transportCfg = ModernTransportPrefs.load(context)
+                                                onHotReloadCore()
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DAmber, contentColor = Color.Black)
+                                ) {
+                                    if (isRecovering) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("در حال بررسی خروج واقعی و بازیابی...")
+                                    } else {
+                                        Text("تست خروج واقعی و بازیابی خودکار سه‌مرحله‌ای", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            DCard("بنچمارک دومرحله‌ای سرورها (پینگ، Jitter و Loss)") {
+                                Button(
+                                    enabled = !isBenchmarking,
+                                    onClick = {
+                                        scope.launch {
+                                            isBenchmarking = true
+                                            benchProgress = null
+                                            val rep = DisruptionBenchmark.runForGroup(
+                                                config = BenchmarkConfig(),
+                                                onProgress = { p ->
+                                                    scope.launch(Dispatchers.Main.immediate) {
+                                                        benchProgress = p
+                                                    }
+                                                }
+                                            )
+                                            isBenchmarking = false
+                                            benchReport = rep
+                                            if (!rep.ok) {
+                                                showMsg(rep.error, true)
+                                            } else {
+                                                showMsg("بنچمارک تمام شد: ${rep.healthyCount} سرور سالم از ${rep.totalCandidates}.")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    if (isBenchmarking) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("${benchProgress?.stageTitleFa ?: "در حال تست..."} (${benchProgress?.completed ?: 0}/${benchProgress?.total ?: 0})")
+                                    } else {
+                                        Text("اجرای بنچمارک کامل اختلال")
+                                    }
+                                }
+
+                                benchReport?.results?.take(10)?.forEach { r ->
+                                    val gradeColor = when (r.grade) {
+                                        NodeHealthGrade.EXCELLENT, NodeHealthGrade.GOOD -> DGreen
+                                        NodeHealthGrade.FAIR -> DAmber
+                                        else -> DRed
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onSelectNodeByName(r.name)
+                                                showMsg("درخواست سوییچ روی «${r.name}» ارسال شد.")
+                                            },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                        border = BorderStroke(1.dp, gradeColor.copy(alpha = 0.35f))
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = r.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Ping: ${if (r.avgMs > 0) "${r.avgMs}ms" else "Timeout"} · Jitter: ${r.jitterMs}ms · Loss: ${r.lossPercent}%",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Text(
+                                                text = "${r.score}/100",
+                                                color = gradeColor,
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // دکمه اعمال فوری روی هسته فعال
+                Button(
+                    onClick = {
+                        if (VpnState.isConnected) {
+                            onHotReloadCore()
+                            showMsg("تنظیمات ضد اختلال با موفقیت روی هسته فعال اعمال شد.")
+                        } else {
+                            showMsg("تنظیمات ذخیره شد و در اتصال بعدی اعمال می‌شود.")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (VpnState.isConnected) DGreen else MaterialTheme.colorScheme.primary,
+                        contentColor = if (VpnState.isConnected) Color.Black else MaterialTheme.colorScheme.onPrimary
+                    )
+                ) {
+                    Text(
+                        text = if (VpnState.isConnected) "اعمال فوری روی هسته فعال (Hot Reload)" else "ذخیره تنظیمات ضد اختلال",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DCard(title: String, content: @Composable () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun DisruptionTabChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        )
+    }
+}
