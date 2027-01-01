@@ -11,19 +11,21 @@ object DisruptionPipeline {
      * 2. ModernTransportEngine (Clean IP Rotation, WS 0-RTT, uTLS Fingerprint, QUIC/Hy2/TUIC)
      * 3. AdvancedDisruptionMethods (Smux Padding, TFO-Off, Salamander Obfs, Bridge/Xray Fragment Chain)
      * 4. SlipNetOptimizer (SLIPNET-BRIDGE SOCKS5, Resolver Bypass, QUIC Block, High-Latency Tuning)
+     * 5. AetherOptimizer (AETHER-BRIDGE SOCKS5, Endpoint Bypass, MASQUE/H2/Tor-Chain Tuning)
      */
     fun processMihomoConfig(context: Context, baseYaml: String): String {
         val step1 = ResilienceEngine.enhanceMihomoYaml(context, baseYaml)
         val step2 = ModernTransportEngine.apply(context, step1)
         val step3 = AdvancedDisruptionMethods.applyAll(context, step2)
         val step4 = SlipNetOptimizer.applyToMihomoYaml(context, step3)
+        val step5 = AetherOptimizer.applyToMihomoYaml(context, step4)
         VpnState.addLog("[DisruptionPipeline] Applied: ${buildShortStatus(context)}")
-        return step4
+        return step5
     }
 
     /**
      * تولید کانفیگ بهینه‌شده برای hev-socks5-tunnel.
-     * در صورت فعال بودن SlipNet، تنظیمات پر‌تاخیر و کنترل UDP آن اولویت می‌گیرد.
+     * در صورت فعال بودن Aether یا SlipNet، تنظیمات پر‌تاخیر و کنترل UDP آن‌ها اولویت می‌گیرد.
      */
     fun buildHevConfig(
         context: Context,
@@ -31,6 +33,15 @@ object DisruptionPipeline {
         ipv6Active: Boolean,
         hevLogPath: String
     ): String {
+        val aetherCfg = AetherPrefs.load(context)
+        if (aetherCfg.enabled) {
+            return AetherOptimizer.buildHevTunnelYaml(
+                mixedPort = mixedPort,
+                ipv6Active = ipv6Active,
+                hevLogPath = hevLogPath,
+                cfg = aetherCfg
+            )
+        }
         val slipCfg = SlipNetPrefs.load(context)
         if (slipCfg.enabled) {
             return SlipNetOptimizer.buildHevTunnelYaml(
@@ -49,6 +60,10 @@ object DisruptionPipeline {
     }
 
     fun recommendedMtu(context: Context): Int {
+        val aetherCfg = AetherPrefs.load(context)
+        if (aetherCfg.enabled) {
+            return aetherCfg.profile.tunnelMtu
+        }
         val slipCfg = SlipNetPrefs.load(context)
         if (slipCfg.enabled) {
             return slipCfg.profile.tunnelMtu
@@ -56,9 +71,6 @@ object DisruptionPipeline {
         return ResiliencePrefs.getProfile(context).recommendedMtu
     }
 
-    /**
-     * در صورت فعال بودن پل Xray Fragment و وجود باینری libxray.so، هسته کمکی Xray را روشن می‌کند.
-     */
     fun startSidecarsIfNeeded(context: Context) {
         val adv = AdvancedDisruptionPrefs.load(context)
         val xrayCfg = XrayFragmentPrefs.load(context)
@@ -80,6 +92,7 @@ object DisruptionPipeline {
         val tr = ModernTransportPrefs.load(context)
         val adv = AdvancedDisruptionPrefs.load(context)
         val slip = SlipNetPrefs.load(context)
+        val aether = AetherPrefs.load(context)
         val flags = buildList {
             add("Profile=${res.id}")
             add("MTU=${recommendedMtu(context)}")
@@ -89,6 +102,7 @@ object DisruptionPipeline {
             if (adv.xrayFragmentBridgeEnabled) add("XrayFrag=ON")
             if (adv.customBridgeNodeName.isNotBlank()) add("Bridge=${adv.customBridgeNodeName}")
             if (slip.enabled) add("SlipNet=${slip.profile.id}@${slip.bridgeHost}:${slip.bridgePort}")
+            if (aether.enabled) add("Aether=${aether.profile.id}@${aether.bridgeHost}:${aether.bridgePort}")
         }
         return flags.joinToString(", ")
     }
