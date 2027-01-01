@@ -11,8 +11,8 @@ import kotlinx.coroutines.launch
 
 /**
  * پایشگر پس‌زمینه خروج واقعی اینترنت از تونل Mihomo.
+ * - اگر کلید اصلی ضد اختلال خاموش باشد، بدون تغییر تنظیمات کاری انجام نمی‌دهد.
  * - سلامت و تاخیر واقعی را برای یادگیری آنلاین به AdaptiveStrategyEngine گزارش می‌دهد.
- * - در صورت تشخیص قطع مداوم یا تغییر شبکه، چرخه بسته هوشمند (Closed-Loop) را اجرا می‌کند.
  */
 object EgressWatchdog {
 
@@ -32,12 +32,22 @@ object EgressWatchdog {
     ) {
         stop()
         val appCtx = context.applicationContext
+        if (!DisruptionMasterControl.isEnabled(appCtx)) {
+            VpnState.addLog("[Watchdog] Skipped start because Anti-Disruption master switch is OFF.")
+            return
+        }
+
         consecutiveFailures = 0
         lastContextKey = AdaptiveStrategyEngine.detectNetworkContext(appCtx).carrierKey
 
         watchdogJob = scope.launch(Dispatchers.IO) {
             delay(INITIAL_DELAY_MS)
             while (isActive && VpnState.isConnected) {
+                if (!DisruptionMasterControl.isEnabled(appCtx)) {
+                    delay(CHECK_INTERVAL_MS)
+                    continue
+                }
+
                 val advCfg = AdvancedDisruptionPrefs.load(appCtx)
                 if (!advCfg.autoRecoveryEnabled) {
                     delay(CHECK_INTERVAL_MS)
@@ -59,7 +69,9 @@ object EgressWatchdog {
                             respectHysteresis = false
                         )
                     }.getOrNull()
-                    if (decision != null && decision.needsHotReload && VpnState.isConnected) {
+                    if (decision != null && decision.needsHotReload && VpnState.isConnected &&
+                        DisruptionMasterControl.isEnabled(appCtx)
+                    ) {
                         onHotReloadRequested()
                         delay(RECOVERY_COOLDOWN_MS)
                         continue
@@ -83,7 +95,7 @@ object EgressWatchdog {
                 } else {
                     consecutiveFailures++
                     VpnState.addLog("[Watchdog] Egress check failed ($consecutiveFailures/$FAILURE_THRESHOLD)")
-                    if (consecutiveFailures >= FAILURE_THRESHOLD) {
+                    if (consecutiveFailures >= FAILURE_THRESHOLD && DisruptionMasterControl.isEnabled(appCtx)) {
                         consecutiveFailures = 0
                         VpnState.addLog("[Watchdog] Starting Adaptive Closed-Loop Optimization...")
 
@@ -95,15 +107,16 @@ object EgressWatchdog {
                                 minAcceptableQuality = 55,
                                 onStage = { stage -> VpnState.addLog("[Watchdog-AI] $stage") },
                                 onApplyAndHotReload = {
-                                    if (VpnState.isConnected) onHotReloadRequested()
+                                    if (VpnState.isConnected && DisruptionMasterControl.isEnabled(appCtx)) {
+                                        onHotReloadRequested()
+                                    }
                                 }
                             )
                         }.getOrNull()
 
                         if (loopReport != null) {
                             VpnState.addLog("[Watchdog] Closed-Loop result: ${loopReport.messageFa}")
-                        } else {
-                            // فال‌بک ایمن به بازیابی سه‌مرحله‌ای کلاسیک
+                        } else if (DisruptionMasterControl.isEnabled(appCtx)) {
                             val report = EgressRecoveryEngine.runAutoRecovery(appCtx)
                             VpnState.addLog("[Watchdog] Fallback recovery: ${report.messageFa}")
                             if (report.needsHotReload && VpnState.isConnected) {
