@@ -47,7 +47,7 @@ object CloudSyncPrefs {
     private const val KEY_UI_UPDATED_AT = "ui_settings_updated_at"
     private const val KEY_ACTIVE_PROFILE_UPDATED_AT = "active_profile_updated_at"
 
-    const val DEFAULT_SERVER_URL = "https://ali-office.onrender.com"
+    const val DEFAULT_SERVER_URL = "https://ali-vpn-sync-server.onrender.com"
     const val DEFAULT_USER_ID = "ali"
     const val APP_NAME = "vpn"
 
