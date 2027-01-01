@@ -20,6 +20,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.ali.vpn.core.AetherPrefs
+import com.ali.vpn.core.AetherUriParser
 import com.ali.vpn.core.AppShortcutHelper
 import com.ali.vpn.core.ClipboardConfigDetector
 import com.ali.vpn.core.DetectedConfigType
@@ -27,6 +29,7 @@ import com.ali.vpn.core.DisruptionPipeline
 import com.ali.vpn.core.NodeFilterHelper
 import com.ali.vpn.core.ProxyUriParser
 import com.ali.vpn.core.RoutingRulesManager
+import com.ali.vpn.core.SlipNetPrefs
 import com.ali.vpn.core.SubscriptionAutoUpdater
 import com.ali.vpn.core.VpnLatencyHistory
 import com.ali.vpn.sync.CloudSyncConfig
@@ -174,7 +177,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        handleShortcutIntent(intent)
+        handleIncomingIntent(intent)
 
         val appVersion = readAppVersionName()
         val accentSwatches = buildAccentSwatches()
@@ -366,7 +369,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShortcutIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onResume() {
@@ -413,19 +416,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // میانبرهای آیکون و تشخیص هوشمند کلیپ‌بورد
+    // میانبرهای آیکون، دیپ‌لینک alivpn://import و تشخیص هوشمند کلیپ‌بورد
     // -------------------------------------------------------------------------
 
-    private fun handleShortcutIntent(intent: Intent?) {
-        when (intent?.action) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
             AppShortcutHelper.ACTION_QUICK_CONNECT -> {
                 if (!VpnState.isConnected && !VpnState.isConnecting) {
                     toggleVpnConnection()
                 }
+                return
             }
             AppShortcutHelper.ACTION_QUICK_DISCONNECT -> {
                 if (VpnState.isConnected || VpnState.isConnecting) {
                     toggleVpnConnection()
+                }
+                return
+            }
+        }
+
+        // پشتیبانی از دیپ‌لینک alivpn://import?name=...&url=...
+        val data = intent.data ?: return
+        if (data.scheme.equals("alivpn", ignoreCase = true) &&
+            data.host.equals("import", ignoreCase = true)
+        ) {
+            val name = data.getQueryParameter("name").orEmpty().trim()
+            val url = data.getQueryParameter("url").orEmpty().trim()
+            if (url.isNotBlank()) {
+                when {
+                    AetherUriParser.isAetherUri(url) -> {
+                        val parsed = AetherUriParser.importAndOptimize(this, url)
+                        if (parsed != null) {
+                            val slip = SlipNetPrefs.load(this)
+                            if (slip.enabled) SlipNetPrefs.save(this, slip.copy(enabled = false))
+                            showToast(bi("کانفیگ Aether «${parsed.name}» اعمال شد.", "Applied Aether config \"${parsed.name}\"."))
+                        }
+                    }
+                    url.startsWith("http://", true) || url.startsWith("https://", true) -> {
+                        fetchSubscriptionUrl(name, url, existingId = "", autoUpdate = true)
+                    }
+                    else -> {
+                        importDirectConfig(name.ifBlank { "Shared Config" }, url)
+                    }
                 }
             }
         }
@@ -983,7 +1016,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // -------------------------------------------------------------------------
-    // مدیریت اشتراک‌ها و کانفیگ مستقیم (همراه با ProxyUriParser)
+    // مدیریت اشتراک‌ها و کانفیگ مستقیم (همراه با ProxyUriParser و AetherUriParser)
     // -------------------------------------------------------------------------
 
     private fun refreshSubscriptionsUi(statusMessage: String? = null) {
@@ -1167,6 +1200,53 @@ class MainActivity : AppCompatActivity() {
         val trimmed = rawConfig.trim()
         if (trimmed.isEmpty()) return
 
+        // تشخیص خودکار لینک aether:// و اعمال بهینه‌ساز آن
+        if (AetherUriParser.isAetherUri(trimmed)) {
+            val parsed = AetherUriParser.importAndOptimize(this, trimmed)
+            if (parsed != null) {
+                val slip = SlipNetPrefs.load(this)
+                if (slip.enabled) SlipNetPrefs.save(this, slip.copy(enabled = false))
+                val aetherCfg = AetherPrefs.load(this)
+                val bridgeYaml = """
+                    mode: rule
+                    proxies:
+                      - name: "${parsed.name}"
+                        type: socks5
+                        server: ${aetherCfg.bridgeHost}
+                        port: ${aetherCfg.bridgePort}
+                        udp: ${aetherCfg.bridgeUdpEnabled}
+                    proxy-groups:
+                      - name: PROXY
+                        type: select
+                        proxies:
+                          - "${parsed.name}"
+                          - DIRECT
+                    rules:
+                      - MATCH,PROXY
+                """.trimIndent()
+                val id = UUID.randomUUID().toString().substring(0, 8)
+                File(profilesDir(), "$id.yaml").writeText(bridgeYaml, Charsets.UTF_8)
+                val entry = JSONObject().apply {
+                    put("id", id)
+                    put("name", name.trim().ifBlank { parsed.name })
+                    put("url", trimmed.take(512))
+                    put("source_type", SubscriptionSourceType.DIRECT_CONFIG.name)
+                    put("node_count", 1)
+                    put("auto_update", false)
+                    put("updated_at", System.currentTimeMillis())
+                }
+                val arr = loadProfilesArray()
+                arr.put(entry)
+                saveProfilesArray(arr)
+                prefs().edit().putString("active_profile_id", id).apply()
+                CloudSyncPrefs.markActiveProfileUpdated(this)
+                refreshSubscriptionsUi(statusMessage = null)
+                if (!VpnState.isConnected) loadOfflineServerPreview()
+                showToast(bi("لینک Aether «${parsed.name}» تحلیل و ذخیره شد.", "Imported Aether \"${parsed.name}\"."))
+                return
+            }
+        }
+
         mainScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1175,8 +1255,8 @@ class MainActivity : AppCompatActivity() {
                     if (nodeCount == 0 && !yaml.contains("proxies:", ignoreCase = true)) {
                         throw IllegalArgumentException(
                             bi(
-                                "فرمت کانفیگ معتبر نیست (Clash YAML یا لینک VLESS/VMess/Trojan/SS پشتیبانی می‌شود).",
-                                "Invalid config format (provide Clash YAML or VLESS/VMess/Trojan/SS URI)."
+                                "فرمت کانفیگ معتبر نیست (Clash YAML یا لینک VLESS/VMess/Trojan/SS/Hy2/TUIC/WG پشتیبانی می‌شود).",
+                                "Invalid config format."
                             )
                         )
                     }
