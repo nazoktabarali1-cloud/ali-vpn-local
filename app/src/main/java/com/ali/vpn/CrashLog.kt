@@ -58,4 +58,9 @@ object CrashLog {
             File(context.filesDir, FILE_NAME).delete()
         }
     }
+
+    // متدهای مورد نیاز LogsDialog.kt
+    fun readReport(context: Context): String = read(context)
+
+    fun clearReport(context: Context) = clear(context)
 }
