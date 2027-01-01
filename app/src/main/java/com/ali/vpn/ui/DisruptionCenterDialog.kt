@@ -164,8 +164,7 @@ fun DisruptionCenterDialog(
                         )
                         Text(
                             text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}" +
-                                (if (slipCfg.enabled) " · SlipNet ON" else "") +
-                                (if (aetherCfg.enabled) " · Aether ON" else ""),
+                                (if (aetherCfg.enabled) " · Aether ON" else if (slipCfg.enabled) " · SlipNet ON" else ""),
                             style = MaterialTheme.typography.labelSmall,
                             color = DCyan
                         )
@@ -377,7 +376,7 @@ fun DisruptionCenterDialog(
 
                         // -------------------- تب ۲: اسکنر IP تمیز و Xray Fragment --------------------
                         2 -> {
-                            DCard("اسکنر زنده IP تمیز (تست واقعی TLS + SNI)") {
+                            DCard("اسکنر زنده IP تمیز (تست واقعی TLS + SNI + HTTP)") {
                                 Button(
                                     enabled = !isScanningIps,
                                     onClick = {
@@ -386,7 +385,8 @@ fun DisruptionCenterDialog(
                                             scannedIps = emptyList()
                                             scanProgress = null
                                             val found = CleanIpScanner.scan(
-                                                candidates = CleanIpScanner.generateCandidateIps(36),
+                                                candidates = CleanIpScanner.generateCandidateIps(48),
+                                                verifyHttp = true,
                                                 onProgress = { p ->
                                                     scope.launch(Dispatchers.Main.immediate) {
                                                         scanProgress = p
@@ -405,7 +405,8 @@ fun DisruptionCenterDialog(
                                                 )
                                                 transportCfg = updated
                                                 ModernTransportPrefs.save(context, updated)
-                                                showMsg("${found.size} عدد IP تمیز پیدا و ذخیره شد (سریع‌ترین: ${found.first().ip} / ${found.first().rttMs}ms).")
+                                                val httpCount = found.count { it.httpOk }
+                                                showMsg("${found.size} عدد IP تمیز پیدا و ذخیره شد ($httpCount تایید HTTP · سریع‌ترین: ${found.first().ip} / ${found.first().rttMs}ms).")
                                             } else {
                                                 showMsg("هیچ IP تمیزی در این دور پاسخ نداد؛ دوباره تست کنید.", true)
                                             }
@@ -418,7 +419,7 @@ fun DisruptionCenterDialog(
                                     if (isScanningIps) {
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("در حال اسکن ${scanProgress?.scanned ?: 0}/${scanProgress?.total ?: 36} (پیداشده: ${scanProgress?.foundCount ?: 0})")
+                                        Text("در حال اسکن ${scanProgress?.scanned ?: 0}/${scanProgress?.total ?: 48} (پیداشده: ${scanProgress?.foundCount ?: 0})")
                                     } else {
                                         Text("شروع اسکن زنده IP تمیز Cloudflare", fontWeight = FontWeight.Bold)
                                     }
@@ -435,8 +436,8 @@ fun DisruptionCenterDialog(
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
                                             )
                                             Text(
-                                                text = "${item.rttMs} ms · TLS ✓",
-                                                color = DGreen,
+                                                text = "${item.rttMs} ms · ${if (item.httpOk) "HTTP+TLS ✓" else "TLS ✓"}",
+                                                color = if (item.httpOk) DGreen else DAmber,
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
                                             )
                                         }
@@ -618,11 +619,18 @@ fun DisruptionCenterDialog(
                         // -------------------- تب ۴: تنظیمات اختصاصی SlipNet --------------------
                         4 -> {
                             DCard("فعال‌سازی بهینه‌ساز SlipNet / DNS Tunnel") {
-                                DSwitchRow("فعال‌سازی حالت SlipNet و پل SLIPNET-BRIDGE", slipCfg.enabled) {
-                                    val updated = slipCfg.copy(enabled = it)
+                                DSwitchRow("فعال‌سازی حالت SlipNet و پل SLIPNET-BRIDGE", slipCfg.enabled) { enabled ->
+                                    val updated = slipCfg.copy(enabled = enabled)
                                     slipCfg = updated
                                     SlipNetPrefs.save(context, updated)
-                                    showMsg(SlipNetOptimizer.buildSummary(updated))
+                                    if (enabled && aetherCfg.enabled) {
+                                        val disabledAether = aetherCfg.copy(enabled = false)
+                                        aetherCfg = disabledAether
+                                        AetherPrefs.save(context, disabledAether)
+                                        showMsg("SlipNet فعال شد و Aether به‌طور خودکار خاموش شد (جلوگیری از تداخل).")
+                                    } else {
+                                        showMsg(SlipNetOptimizer.buildSummary(updated))
+                                    }
                                 }
                                 Text(
                                     text = SlipNetOptimizer.buildSummary(slipCfg),
@@ -750,11 +758,18 @@ fun DisruptionCenterDialog(
                         // -------------------- تب ۵: تنظیمات اختصاصی Aether --------------------
                         5 -> {
                             DCard("فعال‌سازی بهینه‌ساز Aether (MASQUE / H2 / Tor)") {
-                                DSwitchRow("فعال‌سازی حالت Aether و پل AETHER-BRIDGE", aetherCfg.enabled) {
-                                    val updated = aetherCfg.copy(enabled = it)
+                                DSwitchRow("فعال‌سازی حالت Aether و پل AETHER-BRIDGE", aetherCfg.enabled) { enabled ->
+                                    val updated = aetherCfg.copy(enabled = enabled)
                                     aetherCfg = updated
                                     AetherPrefs.save(context, updated)
-                                    showMsg(AetherOptimizer.buildSummary(updated))
+                                    if (enabled && slipCfg.enabled) {
+                                        val disabledSlip = slipCfg.copy(enabled = false)
+                                        slipCfg = disabledSlip
+                                        SlipNetPrefs.save(context, disabledSlip)
+                                        showMsg("Aether فعال شد و SlipNet به‌طور خودکار خاموش شد (جلوگیری از تداخل).")
+                                    } else {
+                                        showMsg(AetherOptimizer.buildSummary(updated))
+                                    }
                                 }
                                 Text(
                                     text = AetherOptimizer.buildSummary(aetherCfg),
@@ -781,8 +796,13 @@ fun DisruptionCenterDialog(
                                             aetherHostInput = aetherCfg.bridgeHost
                                             aetherPortInput = aetherCfg.bridgePort.toString()
                                             aetherEndpointsInput = aetherCfg.endpointBypassList.joinToString("\n")
+                                            if (slipCfg.enabled) {
+                                                val disabledSlip = slipCfg.copy(enabled = false)
+                                                slipCfg = disabledSlip
+                                                SlipNetPrefs.save(context, disabledSlip)
+                                            }
                                             showMsg(
-                                                "لینک «${parsed.name}» تحلیل و اعمال خودکار شد (${parsed.protocol}/${parsed.transport}, tor=${parsed.torMode})."
+                                                "لینک «${parsed.name}» تحلیل و اعمال خودکار شد (${parsed.protocol}/${parsed.transport}, tor=${parsed.torMode}). SlipNet غیرفعال شد."
                                             )
                                         } else {
                                             showMsg("لینک aether:// نامعتبر است.", true)
