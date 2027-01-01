@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.ali.vpn.core.AppShortcutHelper
 import com.ali.vpn.core.ClipboardConfigDetector
 import com.ali.vpn.core.DetectedConfigType
+import com.ali.vpn.core.DisruptionPipeline
 import com.ali.vpn.core.NodeFilterHelper
 import com.ali.vpn.core.ProxyUriParser
 import com.ali.vpn.core.RoutingRulesManager
@@ -39,10 +40,12 @@ import com.ali.vpn.ui.AndroidProDialog
 import com.ali.vpn.ui.AppLanguage
 import com.ali.vpn.ui.CloudSyncDialog
 import com.ali.vpn.ui.DashboardUiState
+import com.ali.vpn.ui.DisruptionCenterDialog
 import com.ali.vpn.ui.IpInfoFetcher
 import com.ali.vpn.ui.LogsDialog
 import com.ali.vpn.ui.ServerItemUi
 import com.ali.vpn.ui.ServersUiState
+import com.ali.vpn.ui.SmartUpdateDialog
 import com.ali.vpn.ui.SplitTunnelMode
 import com.ali.vpn.ui.SubscriptionItemUi
 import com.ali.vpn.ui.SubscriptionSourceType
@@ -102,6 +105,8 @@ class MainActivity : AppCompatActivity() {
     private var showLogsDialog by mutableStateOf(false)
     private var showToolsHub by mutableStateOf(false)
     private var showProDialog by mutableStateOf(false)
+    private var showSmartDialog by mutableStateOf(false)
+    private var showDisruptionDialog by mutableStateOf(false)
     private var cloudSyncConfig by mutableStateOf(CloudSyncConfig())
     private var isCloudSyncing by mutableStateOf(false)
     private var cloudSyncMessage by mutableStateOf<String?>(null)
@@ -267,7 +272,8 @@ class MainActivity : AppCompatActivity() {
                     },
                     onOpenLogs = { showLogsDialog = true },
                     onOpenTools = { showToolsHub = true },
-                    onOpenPro = { showProDialog = true }
+                    onOpenPro = { showProDialog = true },
+                    onOpenSmart = { showSmartDialog = true }
                 )
 
                 if (showCloudSyncDialog) {
@@ -319,6 +325,40 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+
+                if (showSmartDialog) {
+                    val activeId = prefs().getString("active_profile_id", "").orEmpty()
+                    val activeProf = if (activeId.isNotBlank()) findProfileById(activeId) else null
+                    SmartUpdateDialog(
+                        activeProfileName = activeProf?.optString("name").orEmpty(),
+                        activeProfileUrl = activeProf?.optString("url").orEmpty(),
+                        onDismiss = { showSmartDialog = false },
+                        onServerSwitched = {
+                            fetchProxiesFromCore()
+                            refreshPublicIp(useProxy = true)
+                        },
+                        onOpenDisruptionCenter = {
+                            showDisruptionDialog = true
+                        }
+                    )
+                }
+
+                if (showDisruptionDialog) {
+                    DisruptionCenterDialog(
+                        onDismiss = { showDisruptionDialog = false },
+                        onHotReloadCore = { hotReloadActiveProfile() },
+                        onSelectNodeByName = { nodeName ->
+                            val match = serversState.servers.firstOrNull { it.name == nodeName }
+                                ?: ServerItemUi(
+                                    id = "PROXY::$nodeName",
+                                    name = nodeName,
+                                    protocol = "",
+                                    groupName = "PROXY"
+                                )
+                            selectServer(match)
+                        }
+                    )
+                }
             }
         }
     }
@@ -346,6 +386,30 @@ class MainActivity : AppCompatActivity() {
         ipJob?.cancel()
         batchPingJob?.cancel()
         mainScope.cancel()
+    }
+
+    // -------------------------------------------------------------------------
+    // بارگذاری مجدد فوری هسته با تنظیمات جدید ضد اختلال (Hot Reload)
+    // -------------------------------------------------------------------------
+
+    private fun hotReloadActiveProfile() {
+        if (!VpnState.isConnected) return
+        val activeId = prefs().getString("active_profile_id", "").orEmpty()
+        if (activeId.isBlank()) return
+        val profileName = findProfileById(activeId)?.optString("name", "Ali VPN").orEmpty()
+        mainScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                DisruptionPipeline.startSidecarsIfNeeded(this@MainActivity)
+                reloadMihomoFromProfileFile(activeId, profileName)
+            }
+            if (ok) {
+                fetchProxiesFromCore()
+                refreshPublicIp(useProxy = true)
+                showToast(bi("هسته با تنظیمات جدید ضد اختلال بازنشانی شد.", "Core hot-reloaded with anti-disruption profile."))
+            } else {
+                showToast(bi("خطا در اعمال فوری تنظیمات روی هسته.", "Hot reload failed."))
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1307,7 +1371,8 @@ class MainActivity : AppCompatActivity() {
         val body = rawFile.readText(Charsets.UTF_8)
         val basePatched = VpnState.buildPatchedConfig(body, VpnState.controllerSecret, coreSettings.allowLan)
         val withSettings = VpnSettingsPrefs.patchMihomoConfig(basePatched, coreSettings)
-        val finalYaml = RoutingRulesManager.injectIntoMihomoYaml(this, withSettings)
+        val withRules = RoutingRulesManager.injectIntoMihomoYaml(this, withSettings)
+        val finalYaml = DisruptionPipeline.processMihomoConfig(this, withRules)
 
         val cfgFile = File(File(filesDir, "mihomo").apply { mkdirs() }, "config.yaml")
         cfgFile.writeText(finalYaml, Charsets.UTF_8)
