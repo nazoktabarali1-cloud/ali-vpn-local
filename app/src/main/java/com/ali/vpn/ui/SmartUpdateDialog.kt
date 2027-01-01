@@ -43,19 +43,22 @@ import com.ali.vpn.core.CoreHealthTelemetry
 import com.ali.vpn.core.KeepAliveHelper
 import com.ali.vpn.core.NetworkTypeDetector
 import com.ali.vpn.core.PingStatsAnalyzer
+import com.ali.vpn.core.ResiliencePrefs
 import com.ali.vpn.core.SmartNodeSelector
 import kotlinx.coroutines.launch
 
 private val SmartGreen = Color(0xFF10B981)
 private val SmartAmber = Color(0xFFF59E0B)
 private val SmartRed = Color(0xFFEF4444)
+private val SmartCyan = Color(0xFF00E5FF)
 
 @Composable
 fun SmartUpdateDialog(
     activeProfileName: String,
     activeProfileUrl: String,
     onDismiss: () -> Unit,
-    onServerSwitched: (String) -> Unit = {}
+    onServerSwitched: (String) -> Unit = {},
+    onOpenDisruptionCenter: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -67,6 +70,7 @@ fun SmartUpdateDialog(
 
     val netInfo = remember { NetworkTypeDetector.getCurrent(context) }
     val keepAlive = remember { KeepAliveHelper.check(context) }
+    val activeResProfile = remember { ResiliencePrefs.getProfile(context) }
 
     LaunchedEffect(Unit) {
         health = CoreHealthTelemetry.collect()
@@ -102,6 +106,26 @@ fun SmartUpdateDialog(
                     TextButton(onClick = onDismiss) {
                         Text("بستن")
                     }
+                }
+
+                // ورود مستقیم به مرکز کامل ضد اختلال
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenDisruptionCenter()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SmartCyan.copy(alpha = 0.18f),
+                        contentColor = SmartCyan
+                    ),
+                    border = BorderStroke(1.dp, SmartCyan.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "مرکز ضد اختلال (${activeResProfile.titleFa})",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
 
                 // کارت وضعیت شبکه و هسته
