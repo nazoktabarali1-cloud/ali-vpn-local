@@ -58,6 +58,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ali.vpn.core.AetherPrefs
+import com.ali.vpn.core.DisruptionPipeline
+import com.ali.vpn.core.ResiliencePrefs
+import com.ali.vpn.core.SlipNetPrefs
 import java.util.Locale
 
 enum class AliVpnTab {
@@ -69,6 +73,7 @@ enum class AliVpnTab {
 
 private val ShellConnectedGreen = Color(0xFF10B981)
 private val ShellConnectingAmber = Color(0xFFF59E0B)
+private val ShellCyan = Color(0xFF00E5FF)
 
 @Composable
 fun AliVpnApp(
@@ -105,7 +110,8 @@ fun AliVpnApp(
     onOpenLogs: () -> Unit = {},
     onOpenTools: () -> Unit = {},
     onOpenPro: () -> Unit = {},
-    onOpenSmart: () -> Unit = {}
+    onOpenSmart: () -> Unit = {},
+    onOpenDisruption: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -141,6 +147,23 @@ fun AliVpnApp(
                 appVersion = appVersion
             )
         )
+    }
+
+    val disruptionBadgeText = remember(context, currentTab, isRtl, isConnected) {
+        val profile = ResiliencePrefs.getProfile(context)
+        val mtu = DisruptionPipeline.recommendedMtu(context)
+        val aetherOn = AetherPrefs.load(context).enabled
+        val slipOn = SlipNetPrefs.load(context).enabled
+        val modeSuffix = when {
+            aetherOn -> " · Aether"
+            slipOn -> " · SlipNet"
+            else -> ""
+        }
+        if (isRtl) {
+            "ضد اختلال: ${profile.titleFa} · MTU $mtu$modeSuffix"
+        } else {
+            "Anti-Disruption: ${profile.id.uppercase(Locale.US)} · MTU $mtu$modeSuffix"
+        }
     }
 
     CompositionLocalProvider(
@@ -215,14 +238,26 @@ fun AliVpnApp(
                 ) { tab ->
                     when (tab) {
                         AliVpnTab.DASHBOARD -> {
-                            DashboardScreen(
-                                state = dashboardState,
-                                onToggleConnection = onToggleConnection,
-                                onRefreshIp = onRefreshIp,
-                                onOpenServers = { currentTabName = AliVpnTab.SERVERS.name },
-                                onTestPing = onTestActivePing,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-                            )
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                DisruptionQuickBanner(
+                                    text = disruptionBadgeText,
+                                    isRtl = isRtl,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenDisruption()
+                                    }
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    DashboardScreen(
+                                        state = dashboardState,
+                                        onToggleConnection = onToggleConnection,
+                                        onRefreshIp = onRefreshIp,
+                                        onOpenServers = { currentTabName = AliVpnTab.SERVERS.name },
+                                        onTestPing = onTestActivePing,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
                         }
 
                         AliVpnTab.SERVERS -> {
@@ -253,54 +288,196 @@ fun AliVpnApp(
                         }
 
                         AliVpnTab.SETTINGS -> {
-                            SettingsScreen(
-                                state = settingsUiState,
-                                onThemeModeChange = onThemeModeChange,
-                                onAccentChange = onAccentChange,
-                                onLanguageChange = onLanguageChange,
-                                onIpStackChange = { mode ->
-                                    val updated = VpnSettingsPrefs.updateIpStack(context, mode)
-                                    coreSettings = updated
-                                    onCoreSettingsChanged(updated)
-                                },
-                                onAllowLanChange = { allowLan ->
-                                    val updated = VpnSettingsPrefs.updateAllowLan(context, allowLan)
-                                    coreSettings = updated
-                                    onCoreSettingsChanged(updated)
-                                },
-                                onDnsChange = { mode, primary, fallback, fakeIp ->
-                                    val updated = VpnSettingsPrefs.updateDns(
-                                        context = context,
-                                        mode = mode,
-                                        primaryDns = primary,
-                                        fallbackDns = fallback,
-                                        fakeIpEnabled = fakeIp
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                DisruptionSettingsCard(
+                                    statusText = disruptionBadgeText,
+                                    isRtl = isRtl,
+                                    onOpenDisruption = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenDisruption()
+                                    }
+                                )
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SettingsScreen(
+                                        state = settingsUiState,
+                                        onThemeModeChange = onThemeModeChange,
+                                        onAccentChange = onAccentChange,
+                                        onLanguageChange = onLanguageChange,
+                                        onIpStackChange = { mode ->
+                                            val updated = VpnSettingsPrefs.updateIpStack(context, mode)
+                                            coreSettings = updated
+                                            onCoreSettingsChanged(updated)
+                                        },
+                                        onAllowLanChange = { allowLan ->
+                                            val updated = VpnSettingsPrefs.updateAllowLan(context, allowLan)
+                                            coreSettings = updated
+                                            onCoreSettingsChanged(updated)
+                                        },
+                                        onDnsChange = { mode, primary, fallback, fakeIp ->
+                                            val updated = VpnSettingsPrefs.updateDns(
+                                                context = context,
+                                                mode = mode,
+                                                primaryDns = primary,
+                                                fallbackDns = fallback,
+                                                fakeIpEnabled = fakeIp
+                                            )
+                                            coreSettings = updated
+                                            onCoreSettingsChanged(updated)
+                                        },
+                                        onSplitTunnelChange = { mode, packages ->
+                                            val updated = VpnSettingsPrefs.updateSplitTunnel(
+                                                context = context,
+                                                mode = mode,
+                                                packages = packages
+                                            )
+                                            coreSettings = updated
+                                            onCoreSettingsChanged(updated)
+                                        },
+                                        onResetDefaults = {
+                                            val defaults = VpnSettingsPrefs.reset(context)
+                                            coreSettings = defaults
+                                            onCoreSettingsChanged(defaults)
+                                            onResetUiSettings()
+                                        },
+                                        accentOptions = accentOptions,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                                     )
-                                    coreSettings = updated
-                                    onCoreSettingsChanged(updated)
-                                },
-                                onSplitTunnelChange = { mode, packages ->
-                                    val updated = VpnSettingsPrefs.updateSplitTunnel(
-                                        context = context,
-                                        mode = mode,
-                                        packages = packages
-                                    )
-                                    coreSettings = updated
-                                    onCoreSettingsChanged(updated)
-                                },
-                                onResetDefaults = {
-                                    val defaults = VpnSettingsPrefs.reset(context)
-                                    coreSettings = defaults
-                                    onCoreSettingsChanged(defaults)
-                                    onResetUiSettings()
-                                },
-                                accentOptions = accentOptions,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-                            )
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DisruptionQuickBanner(
+    text: String,
+    isRtl: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ShellCyan.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, ShellCyan.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                TopBarSmartGlyph(
+                    color = ShellCyan,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShellCyan,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = bi(isRtl, "تنظیمات ‹", "Open ›"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisruptionSettingsCard(
+    statusText: String,
+    isRtl: Boolean,
+    onOpenDisruption: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF07111A),
+        border = BorderStroke(1.dp, ShellCyan.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenDisruption)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ShellCyan.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TopBarSmartGlyph(
+                        color = ShellCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = bi(isRtl, "مرکز ضد اختلال (SlipNet / Aether)", "Anti-Disruption Center"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShellCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = bi(
+                            isRtl,
+                            "Clean IP · Xray Fragment · Smux · Benchmark",
+                            "Clean IP · Xray Fragment · Smux · Benchmark"
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Text(
+                text = bi(isRtl, "باز کردن", "Manage"),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = ShellCyan
+            )
         }
     }
 }
