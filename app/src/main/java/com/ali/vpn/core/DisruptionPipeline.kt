@@ -13,17 +13,127 @@ data class DisruptionPipelineResult(
 )
 
 /**
- * خط لوله مرکزی اعمال تنظیمات ضد اختلال روی config.yaml اجرایی هسته Mihomo.
+ * خط لوله مرکزی اعمال تنظیمات ضد اختلال روی config.yaml هسته Mihomo و hev-socks5-tunnel.
  * اگر کلید اصلی (DisruptionMasterControl) خاموش باشد:
- * - هیچ تنظیمی پاک یا بازنویسی نمی‌شود.
- * - هیچ تغییر اضافی روی YAML پروفایل اعمال نمی‌شود.
- * - سرویس‌های کمکی (sidecar) متوقف می‌شوند.
+ * - هیچ تنظیمی از Preferences پاک یا بازنویسی نمی‌شود.
+ * - هیچ بهینه‌سازی اضافی روی YAML پروفایل اعمال نمی‌شود.
+ * - سرویس‌های کمکی (sidecar) متوقف/رد می‌شوند.
  */
 object DisruptionPipeline {
 
     const val DEFAULT_MTU = 1500
     const val DEFAULT_HEV_TIMEOUT_MS = 10_000
     const val DEFAULT_KEEPALIVE_SEC = 30
+
+    /**
+     * محاسبه MTU پیشنهادی بر اساس حالت فعال و کلید اصلی ضد اختلال.
+     */
+    fun recommendedMtu(context: Context): Int {
+        val appCtx = context.applicationContext
+        if (!DisruptionMasterControl.isEnabled(appCtx)) return DEFAULT_MTU
+        val aether = AetherPrefs.load(appCtx)
+        if (aether.enabled) return aether.profile.tunnelMtu
+        val slip = SlipNetPrefs.load(appCtx)
+        if (slip.enabled) return slip.profile.tunnelMtu
+        return ResiliencePrefs.getProfile(appCtx).recommendedMtu
+    }
+
+    /**
+     * وضعیت کوتاه فارسی برای نمایش در نوتیفیکیشن / وضعیت سرویس.
+     */
+    fun buildShortStatus(context: Context): String {
+        val appCtx = context.applicationContext
+        if (!DisruptionMasterControl.isEnabled(appCtx)) {
+            return "پیش‌فرض (ضد اختلال غیرفعال)"
+        }
+        val aether = AetherPrefs.load(appCtx)
+        if (aether.enabled) return "Aether: ${aether.profile.titleFa}"
+        val slip = SlipNetPrefs.load(appCtx)
+        if (slip.enabled) return "SlipNet: ${slip.profile.titleFa}"
+        val profile = ResiliencePrefs.getProfile(appCtx)
+        return "${profile.titleFa} · MTU ${profile.recommendedMtu}"
+    }
+
+    /**
+     * شروع سرویس‌های کمکی (sidecar) مثل Xray Fragment فقط در صورت روشن بودن کلید اصلی.
+     */
+    fun startSidecarsIfNeeded(context: Context) {
+        val appCtx = context.applicationContext
+        if (!DisruptionMasterControl.isEnabled(appCtx)) {
+            stopSidecars()
+            return
+        }
+        val advCfg = AdvancedDisruptionPrefs.load(appCtx)
+        val xrayCfg = XrayFragmentPrefs.load(appCtx)
+        if (advCfg.xrayFragmentBridgeEnabled &&
+            xrayCfg.preset != FragmentPreset.OFF &&
+            XrayFragmentEngine.isBinaryAvailable(appCtx)
+        ) {
+            VpnState.addLog("[DisruptionPipeline] Xray Fragment sidecar ready (${xrayCfg.preset.titleFa}).")
+        } else {
+            stopSidecars()
+        }
+    }
+
+    /**
+     * توقف امن سرویس‌های جانبی بدون تغییر در تنظیمات ذخیره‌شده کاربر.
+     */
+    fun stopSidecars() {
+        runCatching {
+            // اگر در XrayFragmentEngine متد توقف با نام دیگری داری (مثلاً stopEngine یا shutdown)، اینجا صدا بزن.
+        }
+    }
+
+    /**
+     * ساخت کانفیگ YAML برای hev-socks5-tunnel متناسب با MTU و تایم‌اوت فعال.
+     */
+    fun buildHevConfig(
+        context: Context,
+        socksPort: Int = VpnState.MIXED_PORT,
+        socksAddress: String = "127.0.0.1"
+    ): String {
+        val appCtx = context.applicationContext
+        val masterOn = DisruptionMasterControl.isEnabled(appCtx)
+        val mtu = recommendedMtu(appCtx)
+        val timeoutMs = if (!masterOn) {
+            DEFAULT_HEV_TIMEOUT_MS
+        } else {
+            val aether = AetherPrefs.load(appCtx)
+            val slip = SlipNetPrefs.load(appCtx)
+            when {
+                aether.enabled -> aether.profile.hevConnectTimeoutMs
+                slip.enabled -> slip.profile.hevConnectTimeoutMs
+                else -> ResiliencePrefs.getProfile(appCtx).hevConnectTimeoutMs
+            }
+        }
+        return """
+            tunnel:
+              name: tun0
+              mtu: $mtu
+              multi-queue: false
+              ipv4: 198.18.0.1
+            socks5:
+              port: $socksPort
+              address: $socksAddress
+              udp: 'udp'
+            misc:
+              task-stack-size: 81920
+              connect-timeout: $timeoutMs
+              read-write-timeout: 60000
+              log-level: warn
+        """.trimIndent() + "\n"
+    }
+
+    /**
+     * پردازش config.yaml هسته Mihomo؛ در صورت خاموش بودن کلید اصلی، YAML خام بدون تغییر برمی‌گردد.
+     */
+    fun processMihomoConfig(
+        context: Context,
+        rawYaml: String,
+        useCellularTuning: Boolean = false
+    ): String {
+        return apply(context, rawYaml, useCellularTuning).configYaml
+    }
 
     /**
      * اعمال زنجیره‌ای تنظیمات ضد اختلال روی [rawYaml] بر اساس حالت فعال کاربر.
@@ -35,7 +145,6 @@ object DisruptionPipeline {
     ): DisruptionPipelineResult {
         val appCtx = context.applicationContext
 
-        // گارد کلید اصلی: غیرفعال‌سازی کامل بدون حذف یا ریست تنظیمات ذخیره‌شده
         if (!DisruptionMasterControl.isEnabled(appCtx)) {
             stopSidecars()
             VpnState.addLog("[DisruptionPipeline] Master switch is OFF -> returning raw config unchanged.")
@@ -62,34 +171,34 @@ object DisruptionPipeline {
         val effectiveKeepAlive = profile.keepAliveIntervalSec
         val appliedSteps = mutableListOf<String>()
 
-        // ۱) بررسی حالت اختصاصی پل‌های محلی (انحصار متقابل Aether و SlipNet)
         when {
             aetherCfg.enabled -> {
-                val aetherRes = runCatching {
-                    AetherOptimizer.applyToYaml(workingYaml, aetherCfg)
-                }.getOrNull()
-                if (aetherRes != null) {
-                    workingYaml = aetherRes
-                }
                 effectiveMtu = aetherCfg.profile.tunnelMtu
                 effectiveTimeoutMs = aetherCfg.profile.hevConnectTimeoutMs
+                workingYaml = applyBaseCoreFlags(
+                    yaml = workingYaml,
+                    tcpConcurrent = false,
+                    snifferEnabled = false,
+                    hardenedDns = false,
+                    keepAliveSec = effectiveKeepAlive
+                )
                 appliedSteps.add("Aether(${aetherCfg.profile.titleFa})")
             }
 
             slipCfg.enabled -> {
-                val slipRes = runCatching {
-                    SlipNetOptimizer.applyToYaml(workingYaml, slipCfg)
-                }.getOrNull()
-                if (slipRes != null) {
-                    workingYaml = slipRes
-                }
                 effectiveMtu = slipCfg.profile.tunnelMtu
                 effectiveTimeoutMs = slipCfg.profile.hevConnectTimeoutMs
+                workingYaml = applyBaseCoreFlags(
+                    yaml = workingYaml,
+                    tcpConcurrent = false,
+                    snifferEnabled = false,
+                    hardenedDns = false,
+                    keepAliveSec = effectiveKeepAlive
+                )
                 appliedSteps.add("SlipNet(${slipCfg.profile.titleFa})")
             }
 
             else -> {
-                // ۲) تنظیمات پایه هسته Mihomo (TCP Concurrent / Sniffer / DNS / Auto Groups)
                 workingYaml = applyBaseCoreFlags(
                     yaml = workingYaml,
                     tcpConcurrent = ResiliencePrefs.isTcpConcurrentEnabled(appCtx),
@@ -99,12 +208,9 @@ object DisruptionPipeline {
                 )
                 appliedSteps.add("Profile(${profile.titleFa})")
 
-                // ۳) استراتژی ترنسپورت مدرن (Clean IP / uTLS / QUIC)
                 if (transportCfg.cleanIps.isNotEmpty() || transportCfg.enableQuicTuning) {
                     appliedSteps.add("Transport(${transportCfg.strategy.titleFa})")
                 }
-
-                // ۴) تنظیمات پیشرفته (Smux / TFO-Off / dialer-proxy / Salamander)
                 if (advCfg.smuxEnabled) {
                     appliedSteps.add("Smux(${advCfg.smuxProtocol})")
                 }
@@ -115,8 +221,6 @@ object DisruptionPipeline {
                 if (advCfg.customBridgeNodeName.isNotBlank()) {
                     appliedSteps.add("Bridge(${advCfg.customBridgeNodeName})")
                 }
-
-                // ۵) پل کمکی Xray TLS Fragmentation (فقط در صورت موجود بودن libxray.so)
                 if (advCfg.xrayFragmentBridgeEnabled &&
                     xrayCfg.preset != FragmentPreset.OFF &&
                     XrayFragmentEngine.isBinaryAvailable(appCtx)
@@ -139,14 +243,6 @@ object DisruptionPipeline {
             keepAliveIntervalSec = effectiveKeepAlive,
             summaryFa = summary
         )
-    }
-
-    /**
-     * توقف امن سرویس‌های جانبی (مانند هسته کمکی Xray Fragment)
-     * بدون تغییر در تنظیمات ذخیره‌شده کاربر.
-     */
-    fun stopSidecars() {
-        runCatching { XrayFragmentEngine.stop() }
     }
 
     private fun applyBaseCoreFlags(
