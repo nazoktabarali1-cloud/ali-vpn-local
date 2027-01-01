@@ -46,6 +46,7 @@ import com.ali.vpn.ui.DashboardUiState
 import com.ali.vpn.ui.DisruptionCenterDialog
 import com.ali.vpn.ui.IpInfoFetcher
 import com.ali.vpn.ui.LogsDialog
+import com.ali.vpn.ui.MtprotoProxyDialog
 import com.ali.vpn.ui.ServerItemUi
 import com.ali.vpn.ui.ServersUiState
 import com.ali.vpn.ui.SmartUpdateDialog
@@ -110,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var showProDialog by mutableStateOf(false)
     private var showSmartDialog by mutableStateOf(false)
     private var showDisruptionDialog by mutableStateOf(false)
+    private var showMtprotoDialog by mutableStateOf(false)
     private var cloudSyncConfig by mutableStateOf(CloudSyncConfig())
     private var isCloudSyncing by mutableStateOf(false)
     private var cloudSyncMessage by mutableStateOf<String?>(null)
@@ -277,7 +279,8 @@ class MainActivity : AppCompatActivity() {
                     onOpenTools = { showToolsHub = true },
                     onOpenPro = { showProDialog = true },
                     onOpenSmart = { showSmartDialog = true },
-                    onOpenDisruption = { showDisruptionDialog = true }
+                    onOpenDisruption = { showDisruptionDialog = true },
+                    onOpenMtproto = { showMtprotoDialog = true }
                 )
 
                 if (showCloudSyncDialog) {
@@ -363,6 +366,12 @@ class MainActivity : AppCompatActivity() {
                         }
                     )
                 }
+
+                if (showMtprotoDialog) {
+                    MtprotoProxyDialog(
+                        onDismiss = { showMtprotoDialog = false }
+                    )
+                }
             }
         }
     }
@@ -437,7 +446,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // پشتیبانی از دیپ‌لینک alivpn://import?name=...&url=...
         val data = intent.data ?: return
         if (data.scheme.equals("alivpn", ignoreCase = true) &&
             data.host.equals("import", ignoreCase = true)
@@ -1201,7 +1209,6 @@ class MainActivity : AppCompatActivity() {
         val trimmed = rawConfig.trim()
         if (trimmed.isEmpty()) return
 
-        // تشخیص خودکار لینک aether:// و اعمال بهینه‌ساز آن
         if (AetherUriParser.isAetherUri(trimmed)) {
             val parsed = AetherUriParser.importAndOptimize(this, trimmed)
             if (parsed != null) {
