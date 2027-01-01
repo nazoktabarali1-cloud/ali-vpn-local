@@ -104,7 +104,8 @@ fun AliVpnApp(
     onOpenCloudSync: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onOpenTools: () -> Unit = {},
-    onOpenPro: () -> Unit = {}
+    onOpenPro: () -> Unit = {},
+    onOpenSmart: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -161,6 +162,10 @@ fun AliVpnApp(
                         if (currentTab != AliVpnTab.DASHBOARD) {
                             currentTabName = AliVpnTab.DASHBOARD.name
                         }
+                    },
+                    onOpenSmart = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenSmart()
                     },
                     onOpenPro = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -308,6 +313,7 @@ private fun AliVpnTopHeader(
     themeMode: ThemeMode,
     isRtl: Boolean,
     onStatusClick: () -> Unit,
+    onOpenSmart: () -> Unit,
     onOpenPro: () -> Unit,
     onOpenTools: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -352,13 +358,13 @@ private fun AliVpnTopHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     val shieldTint = if (connectionState == VpnConnectionState.CONNECTED) {
@@ -369,14 +375,14 @@ private fun AliVpnTopHeader(
 
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(32.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(shieldTint.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         BrandShieldGlyph(
                             color = shieldTint,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
@@ -398,7 +404,7 @@ private fun AliVpnTopHeader(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -413,19 +419,19 @@ private fun AliVpnTopHeader(
                             .clickable(onClick = onStatusClick)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
+                                    .size(6.dp)
                                     .clip(CircleShape)
                                     .background(statusColor)
                             )
                             Text(
                                 text = statusText,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 fontWeight = FontWeight.SemiBold,
                                 color = statusColor,
                                 maxLines = 1
@@ -433,31 +439,38 @@ private fun AliVpnTopHeader(
                         }
                     }
 
+                    TopHeaderIconButton(onClick = onOpenSmart) {
+                        TopBarSmartGlyph(
+                            color = ShellConnectedGreen,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
                     TopHeaderIconButton(onClick = onOpenPro) {
                         TopBarProGlyph(
                             color = ShellConnectingAmber,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
 
                     TopHeaderIconButton(onClick = onOpenTools) {
                         TopBarToolsGlyph(
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
                     TopHeaderIconButton(onClick = onOpenLogs) {
                         TopBarLogsGlyph(
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
 
                     TopHeaderIconButton(onClick = onOpenCloudSync) {
                         TopBarCloudGlyph(
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
 
@@ -465,7 +478,7 @@ private fun AliVpnTopHeader(
                         ThemeCycleGlyph(
                             themeMode = themeMode,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
@@ -487,15 +500,15 @@ private fun TopHeaderIconButton(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(
             1.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         ),
         modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(28.dp)
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -676,6 +689,26 @@ private fun BrandShieldGlyph(color: Color, modifier: Modifier = Modifier) {
             lineTo(size.width * 0.68f, size.height * 0.38f)
         }
         drawPath(path = check, color = color, style = stroke)
+    }
+}
+
+@Composable
+private fun TopBarSmartGlyph(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val bolt = Path().apply {
+            moveTo(size.width * 0.58f, size.height * 0.06f)
+            lineTo(size.width * 0.22f, size.height * 0.54f)
+            lineTo(size.width * 0.50f, size.height * 0.54f)
+            lineTo(size.width * 0.42f, size.height * 0.94f)
+            lineTo(size.width * 0.78f, size.height * 0.46f)
+            lineTo(size.width * 0.50f, size.height * 0.46f)
+            close()
+        }
+        drawPath(
+            path = bolt,
+            color = color,
+            style = Stroke(width = size.minDimension * 0.10f, join = StrokeJoin.Round)
+        )
     }
 }
 
