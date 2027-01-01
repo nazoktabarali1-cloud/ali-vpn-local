@@ -301,7 +301,13 @@ class VpnCoreService : VpnService() {
                     runCatching { builder.addDisallowedApplication(clean) }
                 }
             }
-        } else if (coreSettings.splitTunnelMode == SplitTunnelMode.PROXY_SELECTED &&
+        } else if (
+            coreSettings.splitTunnelMode != SplitTunnelMode.BYPASS_SELECTED &&
+            (
+                coreSettings.splitTunnelMode.name.contains("PROXY", ignoreCase = true) ||
+                    coreSettings.splitTunnelMode.name.contains("ONLY", ignoreCase = true) ||
+                    coreSettings.splitTunnelMode.name.contains("INCLUDE", ignoreCase = true)
+                ) &&
             coreSettings.splitTunnelPackages.isNotEmpty()
         ) {
             coreSettings.splitTunnelPackages.forEach { pkg ->
@@ -321,7 +327,8 @@ class VpnCoreService : VpnService() {
             val parsed = AetherUriParser.parse(aetherCfg.lastParsedUri)
             if (parsed?.ipVersion.equals("v4", ignoreCase = true)) return false
         }
-        return ipStackMode == IpStackMode.IPV6_PREFERRED || ipStackMode == IpStackMode.DUAL_STACK
+        val modeName = ipStackMode.name.uppercase(Locale.US)
+        return modeName.contains("IPV6") || modeName.contains("DUAL")
     }
 
     private fun startMihomoProcess(bin: File, workDir: File, cfgFile: File) {
