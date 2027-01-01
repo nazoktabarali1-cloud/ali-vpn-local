@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- سپر بیرونی فیروزه‌ای -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M54,24L32,33V51C32,66.2 41.3,79.8 54,84C66.7,79.8 76,66.2 76,51V33L54,24Z" />
+    <!-- فضای داخلی تیره -->
+    <path
+        android:fillColor="#05080D"
+        android:pathData="M54,30L37.5,36.8V50.8C37.5,62.6 44.5,73.1 54,77.1C63.5,73.1 70.5,62.6 70.5,50.8V36.8L54,30Z" />
+    <!-- تیک اتصال فیروزه‌ای -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M49.2,61.8L41.5,54.1L44.8,50.8L49.2,55.2L63.2,41.2L66.5,44.5L49.2,61.8Z" />
+</vector>
