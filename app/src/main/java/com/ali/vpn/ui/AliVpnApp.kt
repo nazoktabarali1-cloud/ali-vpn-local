@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ali.vpn.core.AetherPrefs
 import com.ali.vpn.core.DisruptionPipeline
+import com.ali.vpn.core.MtprotoProxyStore
 import com.ali.vpn.core.ResiliencePrefs
 import com.ali.vpn.core.SlipNetPrefs
 import java.util.Locale
@@ -74,6 +75,7 @@ enum class AliVpnTab {
 private val ShellConnectedGreen = Color(0xFF10B981)
 private val ShellConnectingAmber = Color(0xFFF59E0B)
 private val ShellCyan = Color(0xFF00E5FF)
+private val ShellTelegramBlue = Color(0xFF38BDF8)
 
 @Composable
 fun AliVpnApp(
@@ -111,7 +113,8 @@ fun AliVpnApp(
     onOpenTools: () -> Unit = {},
     onOpenPro: () -> Unit = {},
     onOpenSmart: () -> Unit = {},
-    onOpenDisruption: () -> Unit = {}
+    onOpenDisruption: () -> Unit = {},
+    onOpenMtproto: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -164,6 +167,10 @@ fun AliVpnApp(
         } else {
             "Anti-Disruption: ${profile.id.uppercase(Locale.US)} · MTU $mtu$modeSuffix"
         }
+    }
+
+    val mtprotoCount = remember(context, currentTab) {
+        MtprotoProxyStore.loadAll(context).size
     }
 
     CompositionLocalProvider(
@@ -239,14 +246,31 @@ fun AliVpnApp(
                     when (tab) {
                         AliVpnTab.DASHBOARD -> {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                DisruptionQuickBanner(
-                                    text = disruptionBadgeText,
-                                    isRtl = isRtl,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenDisruption()
-                                    }
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    DisruptionQuickBanner(
+                                        text = disruptionBadgeText,
+                                        isRtl = isRtl,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenDisruption()
+                                        }
+                                    )
+                                    MtprotoQuickChip(
+                                        count = mtprotoCount,
+                                        isRtl = isRtl,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenMtproto()
+                                        }
+                                    )
+                                }
                                 Box(modifier = Modifier.weight(1f)) {
                                     DashboardScreen(
                                         state = dashboardState,
@@ -295,6 +319,14 @@ fun AliVpnApp(
                                     onOpenDisruption = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenDisruption()
+                                    }
+                                )
+                                MtprotoSettingsCard(
+                                    count = mtprotoCount,
+                                    isRtl = isRtl,
+                                    onOpenMtproto = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenMtproto()
                                     }
                                 )
                                 Box(modifier = Modifier.weight(1f)) {
@@ -356,28 +388,27 @@ fun AliVpnApp(
 private fun DisruptionQuickBanner(
     text: String,
     isRtl: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = ShellCyan.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, ShellCyan.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 TopBarSmartGlyph(
@@ -393,12 +424,50 @@ private fun DisruptionQuickBanner(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = bi(isRtl, "تنظیمات ‹", "Open ›"),
+                text = bi(isRtl, "باز ‹", "Open ›"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold
             )
+        }
+    }
+}
+
+@Composable
+private fun MtprotoQuickChip(
+    count: Int,
+    isRtl: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = ShellTelegramBlue.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, ShellTelegramBlue.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = bi(isRtl, "MTProto", "MTProto"),
+                style = MaterialTheme.typography.labelSmall,
+                color = ShellTelegramBlue,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            if (count > 0) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
 }
@@ -445,7 +514,7 @@ private fun DisruptionSettingsCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = bi(isRtl, "مرکز ضد اختلال (SlipNet / Aether)", "Anti-Disruption Center"),
+                        text = bi(isRtl, "مرکز ضد اختلال (Auto-Pilot)", "Anti-Disruption Center"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -462,8 +531,8 @@ private fun DisruptionSettingsCard(
                     Text(
                         text = bi(
                             isRtl,
-                            "Clean IP · Xray Fragment · Smux · Benchmark",
-                            "Clean IP · Xray Fragment · Smux · Benchmark"
+                            "هوشمند · Clean IP · Xray Fragment · SlipNet · Aether",
+                            "Auto-Pilot · Clean IP · Xray Fragment · SlipNet · Aether"
                         ),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -477,6 +546,60 @@ private fun DisruptionSettingsCard(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = ShellCyan
+            )
+        }
+    }
+}
+
+@Composable
+private fun MtprotoSettingsCard(
+    count: Int,
+    isRtl: Boolean,
+    onOpenMtproto: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xFF07111A),
+        border = BorderStroke(1.dp, ShellTelegramBlue.copy(alpha = 0.42f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onOpenMtproto)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bi(isRtl, "پروکسی MTProto تلگرام", "Telegram MTProto Proxy"),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = bi(
+                        isRtl,
+                        "اتصال مستقیم فقط برای تلگرام بدون نیاز به کانفیگ VPN ($count ذخیره)",
+                        "Direct Telegram-only proxy without VPN config ($count saved)"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShellTelegramBlue,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = bi(isRtl, "مدیریت", "Open"),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = ShellTelegramBlue
             )
         }
     }
