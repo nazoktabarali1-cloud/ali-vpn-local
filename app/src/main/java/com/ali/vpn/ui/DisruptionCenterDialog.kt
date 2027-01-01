@@ -20,6 +20,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -43,6 +44,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ali.vpn.VpnState
+import com.ali.vpn.core.AdaptiveDecisionReport
+import com.ali.vpn.core.AdaptiveMemoryStore
+import com.ali.vpn.core.AdaptiveStrategyEngine
 import com.ali.vpn.core.AdvancedDisruptionPrefs
 import com.ali.vpn.core.AetherOptimizer
 import com.ali.vpn.core.AetherPrefs
@@ -54,6 +58,7 @@ import com.ali.vpn.core.BenchmarkReport
 import com.ali.vpn.core.CleanIpScanProgress
 import com.ali.vpn.core.CleanIpScanResult
 import com.ali.vpn.core.CleanIpScanner
+import com.ali.vpn.core.ClosedLoopReport
 import com.ali.vpn.core.DisruptionBenchmark
 import com.ali.vpn.core.EgressRecoveryEngine
 import com.ali.vpn.core.FragmentPreset
@@ -84,24 +89,32 @@ fun DisruptionCenterDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableStateOf(0) } // 0: Profiles, 1: Transports/Bridge, 2: Clean IP & Frag, 3: Benchmark & Recovery, 4: SlipNet, 5: Aether
+    // 0: Auto-Pilot (هوشمند), 1: Profiles, 2: Transports/Bridge, 3: Clean IP & Frag, 4: Benchmark & Recovery, 5: SlipNet, 6: Aether
+    var tab by remember { mutableStateOf(0) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
-    // State Tab 0 — Resilience
+    // State Tab 0 — Adaptive Auto-Pilot
+    var isAnalyzingAi by remember { mutableStateOf(false) }
+    var isRunningClosedLoop by remember { mutableStateOf(false) }
+    var aiStageText by remember { mutableStateOf("") }
+    var aiReport by remember { mutableStateOf<AdaptiveDecisionReport?>(AdaptiveStrategyEngine.lastReport) }
+    var closedLoopReport by remember { mutableStateOf<ClosedLoopReport?>(null) }
+
+    // State Tab 1 — Resilience
     var activeProfile by remember { mutableStateOf(ResiliencePrefs.getProfile(context)) }
     var tcpConcurrent by remember { mutableStateOf(ResiliencePrefs.isTcpConcurrentEnabled(context)) }
     var snifferEnabled by remember { mutableStateOf(ResiliencePrefs.isSnifferEnabled(context)) }
     var hardenDns by remember { mutableStateOf(ResiliencePrefs.isHardenedDnsEnabled(context)) }
     var autoGroups by remember { mutableStateOf(ResiliencePrefs.isAutoGroupsEnabled(context)) }
 
-    // State Tab 1 — Modern Transport & Advanced
+    // State Tab 2 — Modern Transport & Advanced
     var transportCfg by remember { mutableStateOf(ModernTransportPrefs.load(context)) }
     var advCfg by remember { mutableStateOf(AdvancedDisruptionPrefs.load(context)) }
     var bridgeInput by remember { mutableStateOf(advCfg.customBridgeNodeName) }
     var hy2ObfsInput by remember { mutableStateOf(advCfg.hy2SalamanderPassword) }
 
-    // State Tab 2 — Clean IP Scanner & Xray Fragment
+    // State Tab 3 — Clean IP Scanner & Xray Fragment
     var xrayCfg by remember { mutableStateOf(XrayFragmentPrefs.load(context)) }
     val xrayBinaryOk = remember { XrayFragmentEngine.isBinaryAvailable(context) }
     var isScanningIps by remember { mutableStateOf(false) }
@@ -109,19 +122,19 @@ fun DisruptionCenterDialog(
     var scannedIps by remember { mutableStateOf<List<CleanIpScanResult>>(emptyList()) }
     var manualIpsText by remember { mutableStateOf(transportCfg.cleanIps.joinToString("\n")) }
 
-    // State Tab 3 — Benchmark & Egress Recovery
+    // State Tab 4 — Benchmark & Egress Recovery
     var isBenchmarking by remember { mutableStateOf(false) }
     var benchProgress by remember { mutableStateOf<BenchmarkProgress?>(null) }
     var benchReport by remember { mutableStateOf<BenchmarkReport?>(null) }
     var isRecovering by remember { mutableStateOf(false) }
 
-    // State Tab 4 — SlipNet
+    // State Tab 5 — SlipNet
     var slipCfg by remember { mutableStateOf(SlipNetPrefs.load(context)) }
     var slipHostInput by remember { mutableStateOf(slipCfg.bridgeHost) }
     var slipPortInput by remember { mutableStateOf(slipCfg.bridgePort.toString()) }
     var slipResolversInput by remember { mutableStateOf(slipCfg.resolverBypassList.joinToString("\n")) }
 
-    // State Tab 5 — Aether
+    // State Tab 6 — Aether
     var aetherCfg by remember { mutableStateOf(AetherPrefs.load(context)) }
     var aetherUriInput by remember { mutableStateOf(aetherCfg.lastParsedUri) }
     var aetherHostInput by remember { mutableStateOf(aetherCfg.bridgeHost) }
@@ -133,6 +146,20 @@ fun DisruptionCenterDialog(
         statusIsError = isErr
     }
 
+    fun syncLocalStateFromPrefs() {
+        activeProfile = ResiliencePrefs.getProfile(context)
+        tcpConcurrent = ResiliencePrefs.isTcpConcurrentEnabled(context)
+        snifferEnabled = ResiliencePrefs.isSnifferEnabled(context)
+        hardenDns = ResiliencePrefs.isHardenedDnsEnabled(context)
+        autoGroups = ResiliencePrefs.isAutoGroupsEnabled(context)
+        transportCfg = ModernTransportPrefs.load(context)
+        manualIpsText = transportCfg.cleanIps.joinToString("\n")
+        advCfg = AdvancedDisruptionPrefs.load(context)
+        xrayCfg = XrayFragmentPrefs.load(context)
+        slipCfg = SlipNetPrefs.load(context)
+        aetherCfg = AetherPrefs.load(context)
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -140,7 +167,7 @@ fun DisruptionCenterDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.88f),
+                .fillMaxHeight(0.89f),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -179,12 +206,13 @@ fun DisruptionCenterDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    DisruptionTabChip("حالت اختلال", tab == 0) { tab = 0 }
-                    DisruptionTabChip("روش‌های نوین و پل", tab == 1) { tab = 1 }
-                    DisruptionTabChip("IP تمیز و Fragment", tab == 2) { tab = 2 }
-                    DisruptionTabChip("بنچمارک و بازیابی", tab == 3) { tab = 3 }
-                    DisruptionTabChip("SlipNet", tab == 4) { tab = 4 }
-                    DisruptionTabChip("Aether", tab == 5) { tab = 5 }
+                    DisruptionTabChip("هوشمند (Auto-Pilot)", tab == 0) { tab = 0 }
+                    DisruptionTabChip("حالت اختلال", tab == 1) { tab = 1 }
+                    DisruptionTabChip("روش‌های نوین و پل", tab == 2) { tab = 2 }
+                    DisruptionTabChip("IP تمیز و Fragment", tab == 3) { tab = 3 }
+                    DisruptionTabChip("بنچمارک و بازیابی", tab == 4) { tab = 4 }
+                    DisruptionTabChip("SlipNet", tab == 5) { tab = 5 }
+                    DisruptionTabChip("Aether", tab == 6) { tab = 6 }
                 }
 
                 if (!statusBanner.isNullOrBlank()) {
@@ -212,8 +240,240 @@ fun DisruptionCenterDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     when (tab) {
-                        // -------------------- تب ۰: پروفایل‌های اختلال --------------------
+                        // -------------------- تب ۰: موتور هوشمند (Adaptive Auto-Pilot) --------------------
                         0 -> {
+                            DCard("موتور هوشمند جرم‌شناسی شبکه و یادگیری بیزی") {
+                                Text(
+                                    text = "این موتور نوع شبکه، اپراتور، مسمومیت DNS، تزریق RST توسط DPI، وضعیت UDP (53/443/High) و ترکیب پروتکل‌های پروفایل فعال را بررسی کرده و بهترین روش را با حافظه یادگیرنده انتخاب می‌کند.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                DSwitchRow("بازیابی خودکار پس‌زمینه (Watchdog AI)", advCfg.autoRecoveryEnabled) {
+                                    val updated = advCfg.copy(autoRecoveryEnabled = it)
+                                    advCfg = updated
+                                    AdvancedDisruptionPrefs.save(context, updated)
+                                }
+
+                                Button(
+                                    enabled = !isAnalyzingAi && !isRunningClosedLoop,
+                                    onClick = {
+                                        scope.launch {
+                                            isAnalyzingAi = true
+                                            aiStageText = "شروع آنالیز..."
+                                            val rep = AdaptiveStrategyEngine.analyzeAndSelectBest(
+                                                context = context,
+                                                applyAutomatically = true,
+                                                scanCleanIpsIfNeeded = true,
+                                                respectHysteresis = false,
+                                                onStage = { st ->
+                                                    scope.launch(Dispatchers.Main.immediate) { aiStageText = st }
+                                                }
+                                            )
+                                            aiReport = rep
+                                            isAnalyzingAi = false
+                                            syncLocalStateFromPrefs()
+                                            showMsg(rep.summaryFa, rep.snapshot.internetOffline || rep.snapshot.captivePortalDetected)
+                                            if (rep.needsHotReload && !rep.snapshot.internetOffline && !rep.snapshot.captivePortalDetected) {
+                                                onHotReloadCore()
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DCyan, contentColor = Color.Black)
+                                ) {
+                                    if (isAnalyzingAi) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(aiStageText.ifBlank { "در حال تحلیل شبکه..." }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    } else {
+                                        Text("آنالیز سریع و انتخاب هوشمند بهترین روش", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                Button(
+                                    enabled = !isAnalyzingAi && !isRunningClosedLoop,
+                                    onClick = {
+                                        scope.launch {
+                                            isRunningClosedLoop = true
+                                            closedLoopReport = null
+                                            aiStageText = "شروع بهینه‌سازی چرخه بسته..."
+                                            val loop = AdaptiveStrategyEngine.runClosedLoopOptimization(
+                                                context = context,
+                                                maxAttempts = 3,
+                                                settleDelayMs = 2500L,
+                                                minAcceptableQuality = 62,
+                                                onStage = { st ->
+                                                    scope.launch(Dispatchers.Main.immediate) { aiStageText = st }
+                                                },
+                                                onApplyAndHotReload = {
+                                                    if (VpnState.isConnected) onHotReloadCore()
+                                                }
+                                            )
+                                            closedLoopReport = loop
+                                            aiReport = loop.finalDecision
+                                            isRunningClosedLoop = false
+                                            syncLocalStateFromPrefs()
+                                            showMsg(loop.messageFa, !loop.ok)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DGreen, contentColor = Color.Black)
+                                ) {
+                                    if (isRunningClosedLoop) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(aiStageText.ifBlank { "در حال آزمایش روش‌ها..." }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    } else {
+                                        Text("بهینه‌سازی کامل چرخه بسته (تست واقعی + Rollback)", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    enabled = !isAnalyzingAi && !isRunningClosedLoop,
+                                    onClick = {
+                                        AdaptiveMemoryStore.reset(context)
+                                        showMsg("حافظه یادگیرنده اپراتورها و کش Clean IP پاکسازی شد.")
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("پاکسازی حافظه یادگیرنده بیزی")
+                                }
+                            }
+
+                            closedLoopReport?.let { loop ->
+                                DCard("نتیجه آخرین اجرای چرخه بسته") {
+                                    Text(
+                                        text = loop.messageFa,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (loop.ok) DGreen else DAmber,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    loop.attempts.forEach { att ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = att.stepLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = if (att.egressQuality.reachable) {
+                                                    "Q=${att.egressQuality.qualityScore} · ${att.egressQuality.ttfbMs}ms · ${att.egressQuality.throughputKBps}KB/s"
+                                                } else "Timeout",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = if (att.egressQuality.qualityScore >= 60) DGreen else DRed
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            aiReport?.let { rep ->
+                                val s = rep.snapshot
+                                val idxColor = when {
+                                    s.disruptionIndex >= 65 -> DRed
+                                    s.disruptionIndex >= 30 -> DAmber
+                                    else -> DGreen
+                                }
+
+                                DCard("گزارش جرم‌شناسی شبکه") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = s.contextKey.displayFa,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "اختلال: ${s.disruptionIndex}/100",
+                                            color = idxColor,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    rep.decisionTraceFa.forEach { line ->
+                                        Text(
+                                            text = "• $line",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = "حافظه اپراتور: ${AdaptiveMemoryStore.buildLearnedSummaryFa(context, s.contextKey, s.primarySignatureClass)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DCyan
+                                    )
+                                }
+
+                                DCard("جدول امتیازدهی روش‌ها (Thompson + بیزی)") {
+                                    rep.rankedCandidates.forEach { cand ->
+                                        val isWinner = cand.archetype == rep.winner.archetype
+                                        val badgeColor = when {
+                                            isWinner -> DGreen
+                                            cand.score >= 70 -> DCyan
+                                            cand.score >= 45 -> DAmber
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        Surface(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isWinner) DGreen.copy(alpha = 0.14f)
+                                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isWinner) DGreen.copy(alpha = 0.7f)
+                                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                            )
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = (if (isWinner) "★ " else "") + cand.archetype.titleFa,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isWinner) DGreen else MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${cand.score}/100",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = badgeColor
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "موفقیت بیزی: ${cand.bayesianMeanPct}% · اطمینان: ${cand.confidencePct}% | ${cand.reasonFa}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -------------------- تب ۱: پروفایل‌های اختلال --------------------
+                        1 -> {
                             DCard("انتخاب پروفایل پایداری شبکه") {
                                 ResilienceProfile.entries.forEach { prof ->
                                     val selected = activeProfile == prof
@@ -280,8 +540,8 @@ fun DisruptionCenterDialog(
                             }
                         }
 
-                        // -------------------- تب ۱: روش‌های نوین، Smux و پل --------------------
-                        1 -> {
+                        // -------------------- تب ۲: روش‌های نوین، Smux و پل --------------------
+                        2 -> {
                             DCard("استراتژی ترنسپورت مدرن") {
                                 TransportStrategy.entries.forEach { st ->
                                     val selected = transportCfg.strategy == st
@@ -374,8 +634,8 @@ fun DisruptionCenterDialog(
                             }
                         }
 
-                        // -------------------- تب ۲: اسکنر IP تمیز و Xray Fragment --------------------
-                        2 -> {
+                        // -------------------- تب ۳: اسکنر IP تمیز و Xray Fragment --------------------
+                        3 -> {
                             DCard("اسکنر زنده IP تمیز (تست واقعی TLS + SNI + HTTP)") {
                                 Button(
                                     enabled = !isScanningIps,
@@ -497,8 +757,8 @@ fun DisruptionCenterDialog(
                             }
                         }
 
-                        // -------------------- تب ۳: بنچمارک دومرحله‌ای و بازیابی خودکار --------------------
-                        3 -> {
+                        // -------------------- تب ۴: بنچمارک دومرحله‌ای و بازیابی خودکار --------------------
+                        4 -> {
                             DCard("بازیابی خودکار هنگام اختلال ناگهانی") {
                                 Button(
                                     enabled = !isRecovering,
@@ -509,8 +769,7 @@ fun DisruptionCenterDialog(
                                             isRecovering = false
                                             showMsg(rep.messageFa, !rep.ok)
                                             if (rep.needsHotReload) {
-                                                activeProfile = ResiliencePrefs.getProfile(context)
-                                                transportCfg = ModernTransportPrefs.load(context)
+                                                syncLocalStateFromPrefs()
                                                 onHotReloadCore()
                                             }
                                         }
@@ -616,8 +875,8 @@ fun DisruptionCenterDialog(
                             }
                         }
 
-                        // -------------------- تب ۴: تنظیمات اختصاصی SlipNet --------------------
-                        4 -> {
+                        // -------------------- تب ۵: تنظیمات اختصاصی SlipNet --------------------
+                        5 -> {
                             DCard("فعال‌سازی بهینه‌ساز SlipNet / DNS Tunnel") {
                                 DSwitchRow("فعال‌سازی حالت SlipNet و پل SLIPNET-BRIDGE", slipCfg.enabled) { enabled ->
                                     val updated = slipCfg.copy(enabled = enabled)
@@ -755,8 +1014,8 @@ fun DisruptionCenterDialog(
                             }
                         }
 
-                        // -------------------- تب ۵: تنظیمات اختصاصی Aether --------------------
-                        5 -> {
+                        // -------------------- تب ۶: تنظیمات اختصاصی Aether --------------------
+                        6 -> {
                             DCard("فعال‌سازی بهینه‌ساز Aether (MASQUE / H2 / Tor)") {
                                 DSwitchRow("فعال‌سازی حالت Aether و پل AETHER-BRIDGE", aetherCfg.enabled) { enabled ->
                                     val updated = aetherCfg.copy(enabled = enabled)
