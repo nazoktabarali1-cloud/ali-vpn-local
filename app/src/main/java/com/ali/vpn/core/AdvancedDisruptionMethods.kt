@@ -9,6 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -81,12 +83,13 @@ object AdvancedDisruptionPrefs {
 }
 
 // ---------------------------------------------------------------------------
-// 1. CleanIpScanner — اسکنر واقعی IP تمیز CDN با تست TCP + TLS Handshake (SNI)
+// 1. CleanIpScanner — اسکنر واقعی IP تمیز CDN (TCP + TLS/SNI + HTTP Verify)
 // ---------------------------------------------------------------------------
 data class CleanIpScanResult(
     val ip: String,
     val rttMs: Int,
-    val tlsOk: Boolean
+    val tlsOk: Boolean,
+    val httpOk: Boolean = false
 )
 
 data class CleanIpScanProgress(
@@ -97,23 +100,26 @@ data class CleanIpScanProgress(
 
 object CleanIpScanner {
 
-    // رنج‌های شناخته‌شده Cloudflare جهت نمونه‌برداری سریع
+    // رنج‌های متنوع Cloudflare جهت نمونه‌برداری سریع‌تر روی اپراتورهای مختلف
     private val defaultPrefixes = listOf(
-        "104.16", "104.17", "104.18", "104.19", "104.21", "104.22", "104.24", "104.26",
+        "104.16", "104.17", "104.18", "104.19", "104.20", "104.21",
+        "104.22", "104.24", "104.25", "104.26", "104.27",
         "172.64", "172.65", "172.66", "172.67",
-        "162.159", "188.114"
+        "162.159", "188.114", "198.41", "141.101"
     )
 
-    fun generateCandidateIps(count: Int = 36): List<String> {
+    fun generateCandidateIps(count: Int = 48): List<String> {
         val out = LinkedHashSet<String>()
         val target = count.coerceIn(8, 120)
         var guard = 0
-        while (out.size < target && guard < target * 4) {
+        while (out.size < target && guard < target * 6) {
             guard++
             val prefix = defaultPrefixes[Random.nextInt(defaultPrefixes.size)]
             val third = when (prefix) {
                 "162.159" -> Random.nextInt(128, 145)
                 "188.114" -> Random.nextInt(96, 100)
+                "198.41" -> Random.nextInt(192, 224)
+                "141.101" -> Random.nextInt(64, 127)
                 else -> Random.nextInt(1, 250)
             }
             val fourth = Random.nextInt(2, 254)
@@ -123,16 +129,17 @@ object CleanIpScanner {
     }
 
     /**
-     * تست واقعی اتصال TCP + TLS Handshake با SNI روی پورت 443.
-     * این روش در ایران بسیار دقیق‌تر از Ping ساده (ICMP) است.
+     * تست واقعی اتصال TCP + TLS Handshake با SNI و بررسی پاسخ HTTP روی پورت 443.
+     * این روش در شرایط اختلال نسبت به پینگ ساده بسیار دقیق‌تر است.
      */
     suspend fun scan(
-        candidates: List<String> = generateCandidateIps(36),
+        candidates: List<String> = generateCandidateIps(48),
         sniHost: String = "speed.cloudflare.com",
         port: Int = 443,
-        timeoutMs: Int = 2200,
-        concurrency: Int = 10,
-        maxResults: Int = 8,
+        timeoutMs: Int = 2000,
+        concurrency: Int = 12,
+        maxResults: Int = 10,
+        verifyHttp: Boolean = true,
         onProgress: (CleanIpScanProgress) -> Unit = {}
     ): List<CleanIpScanResult> = withContext(Dispatchers.IO) {
         val cleanList = candidates.map { it.trim() }.filter { ModernTransportPrefs.isValidIpv4(it) }.distinct()
@@ -146,7 +153,7 @@ object CleanIpScanner {
             cleanList.map { ip ->
                 async {
                     sem.withPermit {
-                        val res = probeSingleIp(ip, port, sniHost, timeoutMs)
+                        val res = probeSingleIp(ip, port, sniHost, timeoutMs, verifyHttp)
                         if (res != null) foundCount.incrementAndGet()
                         val done = doneCount.incrementAndGet()
                         onProgress(CleanIpScanProgress(done, cleanList.size, foundCount.get()))
@@ -157,16 +164,26 @@ object CleanIpScanner {
         }
 
         results.filterNotNull()
-            .sortedBy { it.rttMs }
+            .sortedWith(
+                compareByDescending<CleanIpScanResult> { it.httpOk }
+                    .thenBy { it.rttMs }
+            )
             .take(maxResults.coerceAtLeast(1))
     }
 
-    private fun probeSingleIp(ip: String, port: Int, sniHost: String, timeoutMs: Int): CleanIpScanResult? {
+    private fun probeSingleIp(
+        ip: String,
+        port: Int,
+        sniHost: String,
+        timeoutMs: Int,
+        verifyHttp: Boolean
+    ): CleanIpScanResult? {
         val start = System.currentTimeMillis()
         var rawSocket: Socket? = null
         var sslSocket: SSLSocket? = null
         return try {
             rawSocket = Socket()
+            rawSocket.tcpNoDelay = true
             rawSocket.connect(InetSocketAddress(ip, port), timeoutMs)
             rawSocket.soTimeout = timeoutMs
 
@@ -177,8 +194,25 @@ object CleanIpScanner {
             sslSocket.sslParameters = params
             sslSocket.startHandshake()
 
+            var httpOk = false
+            if (verifyHttp) {
+                val req = "HEAD /cdn-cgi/trace HTTP/1.1\r\nHost: $sniHost\r\nConnection: close\r\n\r\n"
+                val out = sslSocket.outputStream
+                out.write(req.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                val statusLine = BufferedReader(InputStreamReader(sslSocket.inputStream, Charsets.US_ASCII)).readLine().orEmpty()
+                httpOk = statusLine.startsWith("HTTP/1.") && (
+                    statusLine.contains(" 200") ||
+                        statusLine.contains(" 204") ||
+                        statusLine.contains(" 301") ||
+                        statusLine.contains(" 302") ||
+                        statusLine.contains(" 403") ||
+                        statusLine.contains(" 404")
+                    )
+            }
+
             val elapsed = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-            CleanIpScanResult(ip = ip, rttMs = elapsed, tlsOk = true)
+            CleanIpScanResult(ip = ip, rttMs = elapsed, tlsOk = true, httpOk = httpOk)
         } catch (_: Exception) {
             null
         } finally {
