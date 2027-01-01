@@ -248,13 +248,9 @@ object SlipNetOptimizer {
             """(-\s*name:\s*["']?PROXY["']?[\s\S]*?proxies:\s*\n)""",
             RegexOption.IGNORE_CASE
         )
-        return if (groupRegex.containsMatchIn(yaml)) {
-            groupRegex.replaceFirst(yaml) { m ->
-                "${m.groupValues[1]}      - \"$SLIPNET_BRIDGE_NAME\"\n"
-            }
-        } else {
-            yaml
-        }
+        val match = groupRegex.find(yaml) ?: return yaml
+        val replacement = "${match.groupValues[1]}      - \"$SLIPNET_BRIDGE_NAME\"\n"
+        return yaml.replaceRange(match.range, replacement)
     }
 
     private fun injectSlipNetRules(yaml: String, cfg: SlipNetConfig): String {
