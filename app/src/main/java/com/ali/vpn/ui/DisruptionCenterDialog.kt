@@ -60,6 +60,7 @@ import com.ali.vpn.core.CleanIpScanResult
 import com.ali.vpn.core.CleanIpScanner
 import com.ali.vpn.core.ClosedLoopReport
 import com.ali.vpn.core.DisruptionBenchmark
+import com.ali.vpn.core.DisruptionMasterControl
 import com.ali.vpn.core.EgressRecoveryEngine
 import com.ali.vpn.core.FragmentPreset
 import com.ali.vpn.core.ModernTransportPrefs
@@ -88,6 +89,9 @@ fun DisruptionCenterDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // کلید اصلی فعال/غیرفعال‌سازی بدون پاک شدن تنظیمات
+    var masterEnabled by remember { mutableStateOf(DisruptionMasterControl.isEnabled(context)) }
 
     // 0: Auto-Pilot (هوشمند), 1: Profiles, 2: Transports/Bridge, 3: Clean IP & Frag, 4: Benchmark & Recovery, 5: SlipNet, 6: Aether
     var tab by remember { mutableStateOf(0) }
@@ -190,13 +194,75 @@ fun DisruptionCenterDialog(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}" +
-                                (if (aetherCfg.enabled) " · Aether ON" else if (slipCfg.enabled) " · SlipNet ON" else ""),
+                            text = if (masterEnabled) {
+                                "پروفایل: ${activeProfile.titleFa} · MTU ${activeProfile.recommendedMtu}" +
+                                    (if (aetherCfg.enabled) " · Aether ON" else if (slipCfg.enabled) " · SlipNet ON" else "")
+                            } else {
+                                "غیرفعال موقت (تنظیمات شما حفظ شده است)"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = DCyan
+                            color = if (masterEnabled) DCyan else DAmber
                         )
                     }
                     TextButton(onClick = onDismiss) { Text("بستن") }
+                }
+
+                // کلید اصلی فعال/غیرفعال‌سازی بدون حذف یا ریست تنظیمات
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (masterEnabled) DGreen.copy(alpha = 0.10f) else DAmber.copy(alpha = 0.12f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (masterEnabled) DGreen.copy(alpha = 0.45f) else DAmber.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (masterEnabled) "تنظیمات ضد اختلال فعال است" else "تنظیمات ضد اختلال غیرفعال است",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (masterEnabled) DGreen else DAmber
+                            )
+                            Text(
+                                text = if (masterEnabled) {
+                                    "با خاموش کردن این کلید، تنظیمات پاک نمی‌شوند و فقط متوقف می‌شوند."
+                                } else {
+                                    "همه تنظیمات قبلی ذخیره مانده‌اند؛ هر زمان خواستی دوباره روشن کن."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = masterEnabled,
+                            onCheckedChange = { enabled ->
+                                masterEnabled = enabled
+                                DisruptionMasterControl.setEnabled(context, enabled)
+                                if (VpnState.isConnected) {
+                                    onHotReloadCore()
+                                    showMsg(
+                                        if (enabled) "تنظیمات ضد اختلال دوباره فعال و روی هسته اعمال شد."
+                                        else "تنظیمات ضد اختلال بدون پاک شدن، غیرفعال شد.",
+                                        !enabled
+                                    )
+                                } else {
+                                    showMsg(
+                                        if (enabled) "تنظیمات ضد اختلال فعال شد."
+                                        else "تنظیمات ضد اختلال موقتاً غیرفعال شد (تمام مقادیر حفظ شدند).",
+                                        !enabled
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
 
                 // تب‌های بالا
@@ -256,7 +322,7 @@ fun DisruptionCenterDialog(
                                 }
 
                                 Button(
-                                    enabled = !isAnalyzingAi && !isRunningClosedLoop,
+                                    enabled = masterEnabled && !isAnalyzingAi && !isRunningClosedLoop,
                                     onClick = {
                                         scope.launch {
                                             isAnalyzingAi = true
@@ -293,7 +359,7 @@ fun DisruptionCenterDialog(
                                 }
 
                                 Button(
-                                    enabled = !isAnalyzingAi && !isRunningClosedLoop,
+                                    enabled = masterEnabled && !isAnalyzingAi && !isRunningClosedLoop,
                                     onClick = {
                                         scope.launch {
                                             isRunningClosedLoop = true
@@ -308,7 +374,7 @@ fun DisruptionCenterDialog(
                                                     scope.launch(Dispatchers.Main.immediate) { aiStageText = st }
                                                 },
                                                 onApplyAndHotReload = {
-                                                    if (VpnState.isConnected) onHotReloadCore()
+                                                    if (VpnState.isConnected && masterEnabled) onHotReloadCore()
                                                 }
                                             )
                                             closedLoopReport = loop
@@ -761,7 +827,7 @@ fun DisruptionCenterDialog(
                         4 -> {
                             DCard("بازیابی خودکار هنگام اختلال ناگهانی") {
                                 Button(
-                                    enabled = !isRecovering,
+                                    enabled = masterEnabled && !isRecovering,
                                     onClick = {
                                         scope.launch {
                                             isRecovering = true
@@ -1194,6 +1260,7 @@ fun DisruptionCenterDialog(
 
                 // دکمه اعمال فوری روی هسته فعال
                 Button(
+                    enabled = masterEnabled,
                     onClick = {
                         if (VpnState.isConnected) {
                             onHotReloadCore()
