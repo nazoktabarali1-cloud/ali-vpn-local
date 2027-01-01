@@ -80,16 +80,18 @@ object DisruptionPipeline {
      */
     fun stopSidecars() {
         runCatching {
-            // اگر در XrayFragmentEngine متد توقف با نام دیگری داری (مثلاً stopEngine یا shutdown)، اینجا صدا بزن.
+            // اگر در XrayFragmentEngine متد توقف با نام دیگری داری، اینجا صدا بزن.
         }
     }
 
     /**
-     * ساخت کانفیگ YAML برای hev-socks5-tunnel متناسب با MTU و تایم‌اوت فعال.
+     * ساخت کانفیگ YAML برای hev-socks5-tunnel متناسب با MTU، تایم‌اوت، IPv6 و مسیر لاگ.
      */
     fun buildHevConfig(
         context: Context,
-        socksPort: Int = VpnState.MIXED_PORT,
+        mixedPort: Int = VpnState.MIXED_PORT,
+        ipv6Active: Boolean = false,
+        hevLogPath: String? = null,
         socksAddress: String = "127.0.0.1"
     ): String {
         val appCtx = context.applicationContext
@@ -106,20 +108,23 @@ object DisruptionPipeline {
                 else -> ResiliencePrefs.getProfile(appCtx).hevConnectTimeoutMs
             }
         }
+        val ipv6Line = if (ipv6Active) "\n  ipv6: 'fc00::1'" else ""
+        val logFileLine = if (!hevLogPath.isNullOrBlank()) "\n  log-file: $hevLogPath" else ""
+
         return """
             tunnel:
               name: tun0
               mtu: $mtu
               multi-queue: false
-              ipv4: 198.18.0.1
+              ipv4: 198.18.0.1$ipv6Line
             socks5:
-              port: $socksPort
+              port: $mixedPort
               address: $socksAddress
               udp: 'udp'
             misc:
               task-stack-size: 81920
               connect-timeout: $timeoutMs
-              read-write-timeout: 60000
+              read-write-timeout: 60000$logFileLine
               log-level: warn
         """.trimIndent() + "\n"
     }
