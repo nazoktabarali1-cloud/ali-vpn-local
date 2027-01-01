@@ -6,26 +6,41 @@ import com.ali.vpn.VpnState
 object DisruptionPipeline {
 
     /**
-     * اجرای ترتیبی تمام موتورهای ضد اختلال روی فایل YAML هسته Mihomo:
+     * اجرای ترتیبی و بدون تداخل تمام موتورهای ضد اختلال روی فایل YAML هسته Mihomo:
+     * 0. YamlNodeNormalizer (تبدیل نودهای تک‌خطی به چندخطی استاندارد)
      * 1. ResilienceEngine (MTU/KeepAlive/TCP-Concurrent/Sniffer/Anti-Poisoning DNS/Auto Groups)
      * 2. ModernTransportEngine (Clean IP Rotation, WS 0-RTT, uTLS Fingerprint, QUIC/Hy2/TUIC)
      * 3. AdvancedDisruptionMethods (Smux Padding, TFO-Off, Salamander Obfs, Bridge/Xray Fragment Chain)
-     * 4. SlipNetOptimizer (SLIPNET-BRIDGE SOCKS5, Resolver Bypass, QUIC Block, High-Latency Tuning)
-     * 5. AetherOptimizer (AETHER-BRIDGE SOCKS5, Endpoint Bypass, MASQUE/H2/Tor-Chain Tuning)
+     * 4. انحصار متقابل بین AetherOptimizer و SlipNetOptimizer (جلوگیری از بازنویسی همزمان هدرها و قوانین)
      */
     fun processMihomoConfig(context: Context, baseYaml: String): String {
-        val step1 = ResilienceEngine.enhanceMihomoYaml(context, baseYaml)
+        val step0 = YamlNodeNormalizer.normalizeInlineProxies(baseYaml)
+        val step1 = ResilienceEngine.enhanceMihomoYaml(context, step0)
         val step2 = ModernTransportEngine.apply(context, step1)
         val step3 = AdvancedDisruptionMethods.applyAll(context, step2)
-        val step4 = SlipNetOptimizer.applyToMihomoYaml(context, step3)
-        val step5 = AetherOptimizer.applyToMihomoYaml(context, step4)
+
+        val aetherCfg = AetherPrefs.load(context)
+        val slipCfg = SlipNetPrefs.load(context)
+
+        val finalYaml = when {
+            aetherCfg.enabled -> {
+                if (slipCfg.enabled) {
+                    VpnState.addLog("[DisruptionPipeline] Both Aether and SlipNet were enabled; prioritizing Aether to prevent rule/header conflict.")
+                }
+                AetherOptimizer.applyToMihomoYaml(context, step3, aetherCfg)
+            }
+            slipCfg.enabled -> {
+                SlipNetOptimizer.applyToMihomoYaml(context, step3, slipCfg)
+            }
+            else -> step3
+        }
+
         VpnState.addLog("[DisruptionPipeline] Applied: ${buildShortStatus(context)}")
-        return step5
+        return finalYaml
     }
 
     /**
-     * تولید کانفیگ بهینه‌شده برای hev-socks5-tunnel.
-     * در صورت فعال بودن Aether یا SlipNet، تنظیمات پر‌تاخیر و کنترل UDP آن‌ها اولویت می‌گیرد.
+     * تولید کانفیگ بهینه‌شده برای hev-socks5-tunnel با همان اولویت انحصار متقابل.
      */
     fun buildHevConfig(
         context: Context,
@@ -61,13 +76,11 @@ object DisruptionPipeline {
 
     fun recommendedMtu(context: Context): Int {
         val aetherCfg = AetherPrefs.load(context)
-        if (aetherCfg.enabled) {
-            return aetherCfg.profile.tunnelMtu
-        }
+        if (aetherCfg.enabled) return aetherCfg.profile.tunnelMtu
+
         val slipCfg = SlipNetPrefs.load(context)
-        if (slipCfg.enabled) {
-            return slipCfg.profile.tunnelMtu
-        }
+        if (slipCfg.enabled) return slipCfg.profile.tunnelMtu
+
         return ResiliencePrefs.getProfile(context).recommendedMtu
     }
 
@@ -101,8 +114,11 @@ object DisruptionPipeline {
             if (adv.smuxEnabled) add("Smux=${adv.smuxProtocol}")
             if (adv.xrayFragmentBridgeEnabled) add("XrayFrag=ON")
             if (adv.customBridgeNodeName.isNotBlank()) add("Bridge=${adv.customBridgeNodeName}")
-            if (slip.enabled) add("SlipNet=${slip.profile.id}@${slip.bridgeHost}:${slip.bridgePort}")
-            if (aether.enabled) add("Aether=${aether.profile.id}@${aether.bridgeHost}:${aether.bridgePort}")
+            if (aether.enabled) {
+                add("Mode=Aether(${aether.profile.id}@${aether.bridgeHost}:${aether.bridgePort})")
+            } else if (slip.enabled) {
+                add("Mode=SlipNet(${slip.profile.id}@${slip.bridgeHost}:${slip.bridgePort})")
+            }
         }
         return flags.joinToString(", ")
     }
